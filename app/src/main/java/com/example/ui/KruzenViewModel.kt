@@ -10,7 +10,6 @@ import com.example.data.local.SkillEntity
 import com.example.data.local.StudioPresetEntity
 import com.example.data.model.ApiLogEntry
 import com.example.data.model.AspectRatioOption
-import com.example.data.model.GeminiModelOption
 import com.example.data.model.GeneratedPromptBundle
 import com.example.data.model.TargetDuration
 import com.example.data.repository.KruzenRepository
@@ -67,6 +66,9 @@ data class DiagnosticsUiState(
     val isTestingConnection: Boolean = false,
     val connectionMessage: String? = null,
     val connectionIsError: Boolean = false,
+    val isSyncingModels: Boolean = false,
+    val modelSyncMessage: String? = null,
+    val modelSyncIsError: Boolean = false,
     val isImportingZip: Boolean = false,
     val zipStatusMessage: String? = null,
     val zipStatusIsError: Boolean = false,
@@ -416,10 +418,46 @@ class KruzenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun selectModel(model: GeminiModelOption) {
+    fun selectModelId(modelId: String) {
+        val clean = modelId.trim().removePrefix("models/")
+        if (clean.isBlank()) {
+            emitSnackbar("Masukkan ID model yang valid.")
+            return
+        }
         viewModelScope.launch {
-            repository.saveModel(model)
-            emitSnackbar("Model aktif: ${model.displayName}")
+            repository.saveModelId(clean)
+            emitSnackbar("Model aktif diubah ke $clean")
+        }
+    }
+
+    fun syncAvailableModels(pendingKeyInput: String) {
+        viewModelScope.launch {
+            if (pendingKeyInput.isNotBlank()) {
+                repository.saveApiKey(pendingKeyInput)
+            }
+            _diagnostics.update { it.copy(isSyncingModels = true, modelSyncMessage = null) }
+            repository.syncAvailableModels()
+                .onSuccess { models ->
+                    val msg = "${models.size} model multimodal aktif berhasil disinkronkan dari Google Gemini API."
+                    _diagnostics.update {
+                        it.copy(
+                            isSyncingModels = false,
+                            modelSyncMessage = msg,
+                            modelSyncIsError = false
+                        )
+                    }
+                    emitSnackbar("${models.size} model Gemini terbaru dimuat.")
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "Gagal menyinkronkan daftar model."
+                    _diagnostics.update {
+                        it.copy(
+                            isSyncingModels = false,
+                            modelSyncMessage = msg,
+                            modelSyncIsError = true
+                        )
+                    }
+                }
         }
     }
 

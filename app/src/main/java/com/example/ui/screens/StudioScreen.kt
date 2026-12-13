@@ -192,12 +192,13 @@ fun StudioScreen(
                                 )
                                 Text(
                                     text = if (state.editingProjectId != null) {
-                                        "Mode Edit Proyek Tersimpan"
+                                        "Mode Edit Proyek • ${settings.selectedModel.displayName}"
                                     } else {
-                                        "AFSKIL Studio • ${settings.selectedModel.displayName}"
+                                        "AFSKIL Studio • ${settings.selectedModel.displayName} (Ganti)"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = KruzenLavender
+                                    color = KruzenLavender,
+                                    modifier = Modifier.clickable(onClick = onNavigateToSettings)
                                 )
                             }
                             if (state.editingProjectId != null) {

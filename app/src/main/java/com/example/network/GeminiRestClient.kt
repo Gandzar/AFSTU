@@ -3,6 +3,7 @@ package com.example.network
 import com.example.data.local.SkillEntity
 import com.example.data.local.StudioPresetEntity
 import com.example.data.model.AspectRatioOption
+import com.example.data.model.GeminiModelInfo
 import com.example.data.model.GeneratedPromptBundle
 import com.example.data.model.TargetDuration
 import com.squareup.moshi.Moshi
@@ -92,6 +93,110 @@ class GeminiRestClient {
             val text = extractCandidateText(raw)
             "Koneksi berhasil ke $modelId (Respon: ${text.trim().ifBlank { "OK" }})"
         }
+    }
+
+    suspend fun fetchAvailableModels(apiKey: String): List<GeminiModelInfo> = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isBlank()) {
+            throw GeminiApiException(
+                0,
+                "MISSING_KEY",
+                "API Key belum diisi. Masukkan API Key Google AI Studio untuk menyinkronkan model."
+            )
+        }
+
+        val collected = mutableListOf<GeminiModelInfo>()
+        var nextPageToken: String? = null
+        var pageCount = 0
+
+        do {
+            val urlBuilder = StringBuilder("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=$cleanKey")
+            if (!nextPageToken.isNullOrBlank()) {
+                urlBuilder.append("&pageToken=").append(java.net.URLEncoder.encode(nextPageToken, "UTF-8"))
+            }
+
+            val request = Request.Builder()
+                .url(urlBuilder.toString())
+                .get()
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw parseGeminiHttpError(response.code, raw)
+                }
+
+                val root = JSONObject(raw)
+                val modelsArr = root.optJSONArray("models")
+                if (modelsArr != null) {
+                    for (i in 0 until modelsArr.length()) {
+                        val obj = modelsArr.optJSONObject(i) ?: continue
+                        val methodsArr = obj.optJSONArray("supportedGenerationMethods")
+                        var supportsGenerate = false
+                        if (methodsArr != null) {
+                            for (m in 0 until methodsArr.length()) {
+                                if (methodsArr.optString(m) == "generateContent") {
+                                    supportsGenerate = true
+                                    break
+                                }
+                            }
+                        }
+                        if (!supportsGenerate) continue
+
+                        val rawName = obj.optString("name")
+                        val modelId = rawName.removePrefix("models/").trim()
+                        if (modelId.isBlank()) continue
+
+                        val displayName = obj.optString("displayName").ifBlank { modelId }
+                        val description = obj.optString("description").trim()
+                        val inputLimit = obj.optInt("inputTokenLimit", 0)
+
+                        collected.add(
+                            GeminiModelInfo(
+                                modelId = modelId,
+                                displayName = displayName,
+                                subtitle = description.ifBlank { "Model multimodal generateContent" },
+                                family = inferFamily(modelId),
+                                inputTokenLimit = inputLimit,
+                                isSyncedFromApi = true
+                            )
+                        )
+                    }
+                }
+                nextPageToken = root.optString("nextPageToken").takeIf { it.isNotBlank() }
+            }
+            pageCount++
+        } while (!nextPageToken.isNullOrBlank() && pageCount < 3)
+
+        collected
+            .distinctBy { it.modelId }
+            .sortedWith(compareByDescending<GeminiModelInfo> { modelPriorityScore(it.modelId) }.thenBy { it.modelId })
+    }
+
+    private fun inferFamily(modelId: String): String {
+        val lower = modelId.lowercase()
+        return when {
+            lower.contains("gemini-4") -> "Gemini 4"
+            lower.contains("gemini-3") -> "Gemini 3"
+            lower.contains("gemini-2") -> "Gemini 2"
+            lower.contains("gemma") -> "Gemma"
+            else -> "Gemini API"
+        }
+    }
+
+    private fun modelPriorityScore(modelId: String): Int {
+        val lower = modelId.lowercase()
+        var score = 0
+        if (lower.startsWith("gemini-4")) score += 400
+        else if (lower.startsWith("gemini-3.8")) score += 380
+        else if (lower.startsWith("gemini-3.5")) score += 350
+        else if (lower.startsWith("gemini-3.1")) score += 310
+        else if (lower.startsWith("gemini-3")) score += 300
+        else if (lower.startsWith("gemini-2")) score += 200
+        if (lower.contains("flash")) score += 20
+        if (lower.contains("pro") || lower.contains("carbon") || lower.contains("neon") || lower.contains("hydrogen")) score += 15
+        if (lower.contains("exp") || lower.contains("preview")) score -= 5
+        return score
     }
 
     suspend fun generateAffiliatePrompts(req: GeminiGenerationRequest): GeneratedPromptBundle =
@@ -346,9 +451,9 @@ class GeminiRestClient {
             code == 403 ->
                 "Akses ditolak (403). Pastikan Gemini API aktif dan API Key memiliki izin yang benar."
             code == 429 || statusText == "RESOURCE_EXHAUSTED" ->
-                "Kuota / Rate Limit Gemini API tercapai (429). Tunggu sebentar atau ganti ke model gemini-2.5-flash."
+                "Kuota / Rate Limit Gemini API tercapai (429). Tunggu sebentar atau ganti ke model Flash terbaru (gemini-3.8-flash / gemini-3.5-flash-lite)."
             code == 404 ->
-                "Model tidak ditemukan (404). Coba pilih gemini-2.5-flash atau gemini-2.5-pro."
+                "Model tidak ditemukan atau sudah tidak aktif (404). Tekan 'Sinkronkan API' di Pengaturan untuk memilih model terbaru."
             rawMsg.isNotBlank() -> "Error Gemini ($code): $rawMsg"
             else -> "Gagal menghubungi Gemini API (HTTP $code)."
         }

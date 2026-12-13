@@ -32,17 +32,114 @@ enum class AspectRatioOption(
     }
 }
 
-enum class GeminiModelOption(
+@JsonClass(generateAdapter = true)
+data class GeminiModelInfo(
     val modelId: String,
     val displayName: String,
-    val subtitle: String
-) {
-    FLASH("gemini-2.5-flash", "Gemini 2.5 Flash", "Cepat, responsif & hemat kuota"),
-    PRO("gemini-2.5-pro", "Gemini 2.5 Pro", "Analisis visual & storytelling mendalam");
+    val subtitle: String = "",
+    val family: String = "",
+    val inputTokenLimit: Int = 0,
+    val isSyncedFromApi: Boolean = false
+)
 
-    companion object {
-        fun fromModelId(id: String): GeminiModelOption =
-            entries.firstOrNull { it.modelId == id } ?: FLASH
+object GeminiModelCatalog {
+    const val DEFAULT_MODEL_ID = "gemini-3.8-flash"
+
+    private val legacyDeprecatedIds = setOf(
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
+        "gemini-2.0-flash",
+        "gemini-1.5-flash",
+        "gemini-1.5-pro",
+        "gemini-3.7-flash"
+    )
+
+    val builtInLatestModels: List<GeminiModelInfo> = listOf(
+        GeminiModelInfo(
+            modelId = "gemini-3.8-flash",
+            displayName = "Gemini 3.8 Flash",
+            subtitle = "Cepat, cerdas & hemat kuota (Rekomendasi)",
+            family = "Gemini 3.8",
+            inputTokenLimit = 1048576
+        ),
+        GeminiModelInfo(
+            modelId = "gemini-3.5-flash-lite",
+            displayName = "Gemini 3.5 Flash-Lite",
+            subtitle = "Latensi terendah & paling hemat kuota",
+            family = "Gemini 3.5",
+            inputTokenLimit = 1048576
+        ),
+        GeminiModelInfo(
+            modelId = "gemini-3.1-pro",
+            displayName = "Gemini 3.1 Pro",
+            subtitle = "Penalaran & copywriting mendalam seri 3",
+            family = "Gemini 3.1",
+            inputTokenLimit = 1048576
+        ),
+        GeminiModelInfo(
+            modelId = "gemini-4-hydrogen",
+            displayName = "Gemini 4 Hydrogen",
+            subtitle = "Seimbang untuk multimodal berat & output panjang",
+            family = "Gemini 4",
+            inputTokenLimit = 1048576
+        ),
+        GeminiModelInfo(
+            modelId = "gemini-4-neon",
+            displayName = "Gemini 4 Neon",
+            subtitle = "Orkestrasi kompleks & akurasi detail tinggi",
+            family = "Gemini 4",
+            inputTokenLimit = 1048576
+        ),
+        GeminiModelInfo(
+            modelId = "gemini-4-carbon",
+            displayName = "Gemini 4 Carbon",
+            subtitle = "Flagship penalaran terdalam & analisis produk kompleks",
+            family = "Gemini 4",
+            inputTokenLimit = 1048576
+        )
+    )
+
+    fun normalizeModelId(rawId: String): String {
+        val clean = rawId.trim().removePrefix("models/")
+        if (clean.isBlank() || legacyDeprecatedIds.contains(clean)) {
+            return DEFAULT_MODEL_ID
+        }
+        return clean
+    }
+
+    fun mergeWithBuiltIn(synced: List<GeminiModelInfo>): List<GeminiModelInfo> {
+        val byId = LinkedHashMap<String, GeminiModelInfo>()
+        // Keep built-in latest defaults first if not overridden, or update metadata when synced
+        val syncedMap = synced.associateBy { it.modelId }
+        builtInLatestModels.forEach { builtIn ->
+            val live = syncedMap[builtIn.modelId]
+            byId[builtIn.modelId] = if (live != null) {
+                builtIn.copy(
+                    displayName = live.displayName.ifBlank { builtIn.displayName },
+                    subtitle = live.subtitle.ifBlank { builtIn.subtitle },
+                    inputTokenLimit = if (live.inputTokenLimit > 0) live.inputTokenLimit else builtIn.inputTokenLimit,
+                    isSyncedFromApi = true
+                )
+            } else builtIn
+        }
+        synced.forEach { live ->
+            if (!byId.containsKey(live.modelId)) {
+                byId[live.modelId] = live
+            }
+        }
+        return byId.values.toList()
+    }
+
+    fun resolveSelectedModel(modelId: String, available: List<GeminiModelInfo>): GeminiModelInfo {
+        val normalized = normalizeModelId(modelId)
+        return available.firstOrNull { it.modelId == normalized }
+            ?: GeminiModelInfo(
+                modelId = normalized,
+                displayName = normalized,
+                subtitle = "Model ID kustom",
+                family = "Custom",
+                isSyncedFromApi = false
+            )
     }
 }
 

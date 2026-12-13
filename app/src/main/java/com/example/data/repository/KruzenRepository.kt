@@ -12,7 +12,7 @@ import com.example.data.local.SkillEntity
 import com.example.data.local.StudioPresetEntity
 import com.example.data.model.ApiLogEntry
 import com.example.data.model.AspectRatioOption
-import com.example.data.model.GeminiModelOption
+import com.example.data.model.GeminiModelInfo
 import com.example.data.model.GeneratedPromptBundle
 import com.example.data.model.LogLevel
 import com.example.data.model.TargetDuration
@@ -88,16 +88,48 @@ class KruzenRepository(private val context: Context) {
         )
     }
 
-    suspend fun saveModel(model: GeminiModelOption) {
-        settingsStore.saveModel(model)
-        addLog(LogLevel.INFO, "Model AI Diubah", "Model aktif: ${model.modelId}")
+    suspend fun saveModelId(modelId: String) {
+        val clean = modelId.trim().removePrefix("models/")
+        if (clean.isBlank()) return
+        settingsStore.saveModelId(clean)
+        addLog(LogLevel.INFO, "Model AI Diubah", "Model aktif: $clean")
+    }
+
+    suspend fun syncAvailableModels(): Result<List<GeminiModelInfo>> {
+        val settings = settingsStore.settingsFlow.first()
+        addLog(LogLevel.INFO, "Sinkronisasi Model AI", "Mengambil daftar model aktif dari v1beta/models…")
+        return runCatching {
+            val liveModels = geminiClient.fetchAvailableModels(settings.apiKey)
+            settingsStore.saveSyncedModels(liveModels, System.currentTimeMillis())
+            liveModels
+        }.onSuccess { models ->
+            addLog(
+                LogLevel.SUCCESS,
+                "Daftar Model Diperbarui",
+                "${models.size} model multimodal generateContent tersedia dari API Google."
+            )
+        }.onFailure { err ->
+            addLog(
+                LogLevel.ERROR,
+                "Sinkronisasi Model Gagal",
+                err.message ?: "Gagal mengambil daftar model."
+            )
+        }
     }
 
     suspend fun testGeminiConnection(): Result<String> {
         val settings = settingsStore.settingsFlow.first()
-        addLog(LogLevel.INFO, "Tes Koneksi API", "Menguji ${settings.selectedModel.modelId}…")
+        val activeModelId = settings.selectedModel.modelId
+        addLog(LogLevel.INFO, "Tes Koneksi API", "Menguji $activeModelId…")
         return runCatching {
-            geminiClient.testConnection(settings.apiKey, settings.selectedModel.modelId)
+            val pingMsg = geminiClient.testConnection(settings.apiKey, activeModelId)
+            val liveModels = runCatching { geminiClient.fetchAvailableModels(settings.apiKey) }.getOrNull()
+            if (!liveModels.isNullOrEmpty()) {
+                settingsStore.saveSyncedModels(liveModels, System.currentTimeMillis())
+                "$pingMsg • ${liveModels.size} model aktif disinkronkan."
+            } else {
+                pingMsg
+            }
         }.onSuccess { msg ->
             addLog(LogLevel.SUCCESS, "Koneksi Gemini OK", msg)
         }.onFailure { err ->
