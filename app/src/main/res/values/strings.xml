@@ -1,0 +1,57 @@
+<resources>
+    <string name="app_name">Kruzen Studio</string>
+    <string name="brand_title">Kruzen Affiliate Studio</string>
+    <string name="brand_subtitle">AFSKIL Studio • Multimodal Prompt Engine</string>
+
+    <string name="nav_studio">Studio</string>
+    <string name="nav_projects">Proyek</string>
+    <string name="nav_zip_library">Pustaka ZIP</string>
+    <string name="nav_settings">Pengaturan</string>
+
+    <string name="studio_header_title">Racik Prompt</string>
+    <string name="studio_product_photo_title">Slot 1 • Foto Produk (Wajib)</string>
+    <string name="studio_model_photo_title">Slot 2 • Wajah / Model (Opsional)</string>
+    <string name="studio_pick_photo">Pilih Foto</string>
+    <string name="studio_replace_photo">Ganti Foto</string>
+    <string name="studio_remove_photo">Hapus</string>
+    <string name="studio_project_name_label">Nama Proyek / Produk</string>
+    <string name="studio_project_name_hint">Contoh: Serum Vitamin C Glow 30ml</string>
+    <string name="studio_notes_label">Catatan Keunggulan Singkat</string>
+    <string name="studio_notes_hint">Tekstur ringan, cepat meresap, botol kaca amber</string>
+    <string name="studio_duration_label">Durasi Video Target</string>
+    <string name="studio_aspect_ratio_label">Rasio Aspek</string>
+    <string name="studio_preset_label">Preset Ruangan &amp; Pencahayaan</string>
+    <string name="studio_skills_label">Pilih Skill / Slash-Command</string>
+    <string name="studio_generate_cta">Racik &amp; Simpan Proyek</string>
+    <string name="studio_generating_cta">Meracik Prompt Multimodal…</string>
+    <string name="studio_new_project_cta">Proyek Baru</string>
+
+    <string name="output_visual_analysis">Analisis Visual Produk</string>
+    <string name="output_tab_lookbook">Foto Lookbook</string>
+    <string name="output_tab_video">Video Detik-per-Detik</string>
+    <string name="output_tab_vo">Voice-Over &amp; Caption</string>
+    <string name="action_copy">Salin</string>
+    <string name="action_copy_all">Salin Semua</string>
+
+    <string name="projects_header_title">Workspace Proyek</string>
+    <string name="projects_search_hint">Cari nama produk, catatan, atau skill…</string>
+    <string name="projects_empty_title">Belum Ada Proyek Tersimpan</string>
+    <string name="projects_empty_subtitle">Mulai racik prompt pertama Anda di tab Studio. Semua hasil otomatis tersimpan di sini hingga ratusan proyek.</string>
+    <string name="projects_action_open">Buka &amp; Edit</string>
+    <string name="projects_action_duplicate">Duplikat 1-Tap</string>
+    <string name="projects_load_more">Muat 20 Proyek Berikutnya</string>
+
+    <string name="zip_header_title">Pustaka Plugin ZIP</string>
+    <string name="zip_import_cta">Impor AFSKIL-main.zip</string>
+    <string name="zip_reset_defaults">Reset Bawaan</string>
+
+    <string name="settings_header_title">Pengaturan &amp; Backup</string>
+    <string name="settings_api_key_label">Gemini API Key Mandiri</string>
+    <string name="settings_api_key_hint">Masukkan AIza… dari Google AI Studio</string>
+    <string name="settings_test_connection">Tes Koneksi API</string>
+    <string name="settings_model_label">Pilih Model Gemini</string>
+    <string name="settings_export_json">Ekspor Backup (.JSON)</string>
+    <string name="settings_export_zip">Ekspor Backup + Gambar (.ZIP)</string>
+    <string name="settings_import_backup">Impor Backup Proyek</string>
+    <string name="settings_logs_title">Log Status &amp; Diagnostik API</string>
+</resources>

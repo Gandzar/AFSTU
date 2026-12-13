@@ -1,0 +1,6 @@
+{
+  "name": "Kruzen Affiliate Studio",
+  "description": "Multimodal AI Affiliate Prompt Generator & Project Manager with ZIP skill/preset library and Gemini API integration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
