@@ -199,6 +199,9 @@ class BackupManager(
             put("isPinned", project.isPinned)
             put("createdAt", project.createdAt)
             put("updatedAt", project.updatedAt)
+            put("renderStyleKey", project.renderStyleKey)
+            put("personTypeKey", project.personTypeKey)
+            put("referenceSlotsJson", project.referenceSlotsJson)
 
             if (embedBase64Images) {
                 val prodFile = File(project.productImagePath)
@@ -232,7 +235,10 @@ class BackupManager(
             generatedOutputJson = obj.optString("generatedOutputJson"),
             isPinned = obj.optBoolean("isPinned", false),
             createdAt = obj.optLong("createdAt", now),
-            updatedAt = obj.optLong("updatedAt", now)
+            updatedAt = obj.optLong("updatedAt", now),
+            renderStyleKey = obj.optString("renderStyleKey").ifBlank { "REALISTIC_HUMAN" },
+            personTypeKey = obj.optString("personTypeKey").ifBlank { "INDO_CASUAL_GIRL" },
+            referenceSlotsJson = obj.optString("referenceSlotsJson").ifBlank { "[]" }
         )
     }
 

@@ -18,7 +18,10 @@ data class ProjectEntity(
     val generatedOutputJson: String,
     val isPinned: Boolean = false,
     val createdAt: Long,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val renderStyleKey: String = "REALISTIC_HUMAN",
+    val personTypeKey: String = "INDO_CASUAL_GIRL",
+    val referenceSlotsJson: String = "[]"
 )
 
 @Entity(tableName = "skills")
@@ -30,7 +33,13 @@ data class SkillEntity(
     val summary: String,
     val markdownContent: String,
     val isBuiltIn: Boolean = true,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val iconKey: String = "auto_awesome",
+    val isCustomTemplate: Boolean = false,
+    val renderStyleHint: String = "",
+    val personTypeHint: String = "",
+    val motionTextGuide: String = "",
+    val soundDesignGuide: String = ""
 )
 
 @Entity(tableName = "studio_presets")

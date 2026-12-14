@@ -1,20 +1,17 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,18 +26,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.FolderZip
-import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,51 +49,49 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.AppSettingsState
 import com.example.data.local.SkillEntity
 import com.example.data.local.StudioPresetEntity
 import com.example.data.model.AspectRatioOption
+import com.example.data.model.PersonTypeOption
+import com.example.data.model.PresetCategory
+import com.example.data.model.RenderStyleOption
+import com.example.data.model.SlotRole
 import com.example.data.model.TargetDuration
 import com.example.ui.StudioUiState
+import com.example.ui.components.PresetCategoryFilterRow
+import com.example.ui.components.PresetGridCatalogSection
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SelectablePill
-import com.example.ui.components.TagBadge
 import com.example.ui.components.TonalCard
-import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.KruzenBg
 import com.example.ui.theme.KruzenError
 import com.example.ui.theme.KruzenErrorContainer
 import com.example.ui.theme.KruzenHairline
 import com.example.ui.theme.KruzenLavender
-import com.example.ui.theme.KruzenLavenderContainer
-import com.example.ui.theme.KruzenMint
-import com.example.ui.theme.KruzenMintContainer
 import com.example.ui.theme.KruzenOnErrorContainer
 import com.example.ui.theme.KruzenOnLavender
-import com.example.ui.theme.KruzenOnLavenderContainer
-import com.example.ui.theme.KruzenSurface
 import com.example.ui.theme.KruzenSurfaceElevated
 import com.example.ui.theme.KruzenTextMuted
 import com.example.ui.theme.KruzenTextSecondary
-import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StudioScreen(
     state: StudioUiState,
@@ -105,39 +100,128 @@ fun StudioScreen(
     skills: List<SkillEntity>,
     onProjectNameChange: (String) -> Unit,
     onProductNotesChange: (String) -> Unit,
-    onProductPhotoPicked: (android.net.Uri) -> Unit,
-    onClearProductPhoto: () -> Unit,
-    onModelPhotoPicked: (android.net.Uri) -> Unit,
-    onClearModelPhoto: () -> Unit,
+    onSlotMediaPicked: (String, Uri) -> Unit,
+    onClearOrRemoveSlot: (String) -> Unit,
+    onUpdateSlotNote: (String, String) -> Unit,
+    onUpdateSlotCategory: (String, String) -> Unit,
+    onAddExtraSlot: () -> Unit,
+    onSelectRenderStyle: (RenderStyleOption) -> Unit,
+    onSelectPersonType: (PersonTypeOption) -> Unit,
     onSelectDuration: (TargetDuration) -> Unit,
     onSelectAspectRatio: (AspectRatioOption) -> Unit,
     onSelectPreset: (String) -> Unit,
+    onSelectCategoryFilter: (PresetCategory?) -> Unit,
     onToggleSkill: (String) -> Unit,
     onSkillFilterChange: (String) -> Unit,
+    onSaveStudioAsTemplate: (String, PresetCategory, String) -> Unit,
     onGenerateClick: () -> Unit,
     onNewProjectClick: () -> Unit,
     onSelectOutputTab: (Int) -> Unit,
+    onExportActiveProjectZip: (Uri) -> Unit,
     onNavigateToSettings: () -> Unit,
     onNavigateToZipLibrary: () -> Unit,
     onCopied: (String) -> Unit
 ) {
-    val productPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri -> uri?.let(onProductPhotoPicked) }
+    var showSaveTemplateDialog by remember { mutableStateOf(false) }
+    var templateNameDraft by remember { mutableStateOf("") }
+    var templateSummaryDraft by remember { mutableStateOf("") }
+    var templateCategoryDraft by remember { mutableStateOf(PresetCategory.STUDIO_BG) }
 
-    val modelPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri -> uri?.let(onModelPhotoPicked) }
+    val stamp = remember { SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date()) }
+    val exportActiveZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri -> uri?.let(onExportActiveProjectZip) }
 
-    val filteredSkills = if (state.skillFilterQuery.isBlank()) {
-        skills
-    } else {
+    val hasUploadedModelSlot = state.referenceSlots.any {
+        it.role == SlotRole.MODEL_PERSON && (it.thumbnailPath.isNotBlank() || it.localMediaPath.isNotBlank())
+    }
+
+    val filteredSkills = remember(skills, state.selectedCategoryFilter, state.skillFilterQuery) {
+        val catFilter = state.selectedCategoryFilter
         val q = state.skillFilterQuery.trim().lowercase()
-        skills.filter {
-            it.name.lowercase().contains(q) ||
-                it.slashCommand.lowercase().contains(q) ||
-                it.category.lowercase().contains(q)
+        skills.filter { skill ->
+            val catOk = catFilter == null || PresetCategory.fromFolderOrCode(skill.category) == catFilter
+            val queryOk = q.isBlank() ||
+                skill.name.lowercase().contains(q) ||
+                skill.slashCommand.lowercase().contains(q) ||
+                skill.summary.lowercase().contains(q) ||
+                skill.category.lowercase().contains(q)
+            catOk && queryOk
         }
+    }
+
+    if (showSaveTemplateDialog) {
+        AlertDialog(
+            onDismissRequest = { showSaveTemplateDialog = false },
+            containerColor = KruzenSurfaceElevated,
+            title = { Text("Simpan Konfigurasi sebagai Template") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Menyimpan gaya visual, tipe model, preset studio, & ${state.selectedSkillIds.size} preset pilihan ke template kustom yang bisa diekspor ke JSON.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = KruzenTextSecondary
+                    )
+                    OutlinedTextField(
+                        value = templateNameDraft,
+                        onValueChange = { templateNameDraft = it },
+                        label = { Text("Nama Template") },
+                        placeholder = { Text("Contoh: OOTD Mirror LED Racun") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = kruzenTextFieldColors()
+                    )
+                    OutlinedTextField(
+                        value = templateSummaryDraft,
+                        onValueChange = { templateSummaryDraft = it },
+                        label = { Text("Ringkasan Singkat") },
+                        placeholder = { Text("Mirror POV + teks belakang + VO racun") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = kruzenTextFieldColors()
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        PresetCategory.entries.forEach { cat ->
+                            SelectablePill(
+                                label = "${cat.code} • ${cat.shortTitle}",
+                                selected = templateCategoryDraft == cat,
+                                onClick = { templateCategoryDraft = cat }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSaveStudioAsTemplate(
+                            templateNameDraft,
+                            templateCategoryDraft,
+                            templateSummaryDraft
+                        )
+                        templateNameDraft = ""
+                        templateSummaryDraft = ""
+                        showSaveTemplateDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = KruzenLavender,
+                        contentColor = KruzenOnLavender
+                    )
+                ) {
+                    Text("Simpan")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveTemplateDialog = false }) {
+                    Text("Batal")
+                }
+            }
+        )
     }
 
     Box(
@@ -147,21 +231,21 @@ fun StudioScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 720.dp),
+                .widthIn(max = 760.dp),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Studio Banner Header
+            // 1. Studio Banner Header
             item {
                 TonalCard(contentPadding = PaddingValues(0.dp)) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(106.dp)
+                            .height(104.dp)
                     ) {
                         Image(
                             painter = painterResource(id = R.drawable.img_studio_banner_1797149988128),
-                            contentDescription = "Banner Kruzen Affiliate Studio",
+                            contentDescription = "Banner Kruzen Affiliate Studio v3.0",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
@@ -172,7 +256,7 @@ fun StudioScreen(
                                     Brush.horizontalGradient(
                                         colors = listOf(
                                             KruzenBg.copy(alpha = 0.92f),
-                                            KruzenBg.copy(alpha = 0.55f)
+                                            KruzenBg.copy(alpha = 0.58f)
                                         )
                                     )
                                 )
@@ -186,7 +270,7 @@ fun StudioScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Kruzen Affiliate Studio",
+                                    text = "Kruzen Affiliate Studio v3.0",
                                     style = MaterialTheme.typography.titleLarge,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
@@ -194,7 +278,7 @@ fun StudioScreen(
                                     text = if (state.editingProjectId != null) {
                                         "Mode Edit Proyek • ${settings.selectedModel.displayName}"
                                     } else {
-                                        "AFSKIL Studio • ${settings.selectedModel.displayName} (Ganti)"
+                                        "Multi-Slot Studio • ${settings.selectedModel.displayName} (Ganti)"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = KruzenLavender,
@@ -278,58 +362,31 @@ fun StudioScreen(
                 }
             }
 
-            // Slot 1 & Slot 2 Photo Uploaders
+            // 2. Dynamic Multi-Slot Multimodal Reference Input (Photo & Video)
             item {
-                TonalCard {
-                    SectionHeader(
-                        title = "Input Referensi Multimodal",
-                        subtitle = "Kompresi otomatis WebP maks 1024px hemat memori",
-                        icon = Icons.Filled.AddPhotoAlternate
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        PhotoSlotBox(
-                            modifier = Modifier.weight(1f),
-                            title = "Slot 1 • Produk",
-                            badgeText = "Wajib",
-                            badgeHighlight = true,
-                            imagePath = state.productImagePath,
-                            metaText = state.productImageMeta,
-                            isCompressing = state.isCompressingProduct,
-                            placeholderIcon = Icons.Filled.Inventory2,
-                            testTag = "pick_product_photo_button",
-                            onPickClick = {
-                                productPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
-                            onClearClick = onClearProductPhoto
-                        )
-                        PhotoSlotBox(
-                            modifier = Modifier.weight(1f),
-                            title = "Slot 2 • Model",
-                            badgeText = "Opsional",
-                            badgeHighlight = false,
-                            imagePath = state.modelImagePath,
-                            metaText = state.modelImageMeta,
-                            isCompressing = state.isCompressingModel,
-                            placeholderIcon = Icons.Filled.Face,
-                            testTag = "pick_model_photo_button",
-                            onPickClick = {
-                                modelPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
-                            onClearClick = onClearModelPhoto
-                        )
-                    }
-                }
+                StudioReferenceSlotsCard(
+                    slots = state.referenceSlots,
+                    processingSlotIds = state.processingSlotIds,
+                    onPickMedia = onSlotMediaPicked,
+                    onClearOrRemoveSlot = onClearOrRemoveSlot,
+                    onUpdateSlotNote = onUpdateSlotNote,
+                    onUpdateSlotCategory = onUpdateSlotCategory,
+                    onAddExtraSlot = onAddExtraSlot
+                )
             }
 
-            // Project Info & Parameters
+            // 3. Visual Render Style & Model/Person Casting Selector
+            item {
+                VisualAndCastingSelectorCard(
+                    selectedRenderStyle = state.selectedRenderStyle,
+                    selectedPersonType = state.selectedPersonType,
+                    hasUploadedModelSlot = hasUploadedModelSlot,
+                    onSelectRenderStyle = onSelectRenderStyle,
+                    onSelectPersonType = onSelectPersonType
+                )
+            }
+
+            // 4. Project Info, Duration & Aspect Ratio
             item {
                 TonalCard {
                     SectionHeader(
@@ -342,7 +399,7 @@ fun StudioScreen(
                         value = state.projectName,
                         onValueChange = onProjectNameChange,
                         label = { Text("Nama Proyek / Produk") },
-                        placeholder = { Text("Contoh: Serum Vitamin C Glow 30ml") },
+                        placeholder = { Text("Contoh: Jaket Crop Oversize Katun Fleece") },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -354,8 +411,8 @@ fun StudioScreen(
                     OutlinedTextField(
                         value = state.productNotes,
                         onValueChange = onProductNotesChange,
-                        label = { Text("Catatan Keunggulan Singkat") },
-                        placeholder = { Text("Tekstur ringan, botol kaca amber, promo keranjang kuning") },
+                        label = { Text("Catatan Keunggulan / Detail Promo") },
+                        placeholder = { Text("Bahan tebal tidak panas, jahitan overdeck rapi, promo keranjang kuning") },
                         minLines = 2,
                         maxLines = 4,
                         modifier = Modifier
@@ -415,22 +472,22 @@ fun StudioScreen(
                 }
             }
 
-            // Preset Ruangan & Pencahayaan (database.json)
+            // 5. Studio Room Preset Selector (when Slot 3 Studio is empty or as guide)
             item {
                 TonalCard {
                     SectionHeader(
-                        title = "Preset Ruangan & Fusion",
-                        subtitle = "${presets.size} preset studio tersedia",
+                        title = "Preset Ruangan & Latar",
+                        subtitle = "${presets.size} latar studio siap pakai (otomatis jika Slot 3 kosong)",
                         icon = Icons.Filled.AutoAwesome,
                         trailing = {
                             TextButton(onClick = onNavigateToZipLibrary) {
                                 Icon(
                                     imageVector = Icons.Filled.FolderZip,
-                                    contentDescription = "Pustaka ZIP",
+                                    contentDescription = "Preset & ZIP",
                                     modifier = Modifier.size(15.dp)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("ZIP", style = MaterialTheme.typography.labelMedium)
+                                Text("Preset", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     )
@@ -444,7 +501,7 @@ fun StudioScreen(
                         presets.forEach { preset ->
                             SelectablePill(
                                 label = preset.name,
-                                sublabel = if (preset.isBuiltIn) "Bawaan" else "ZIP Preset",
+                                sublabel = if (preset.isBuiltIn) "Studio" else "ZIP",
                                 selected = state.selectedPresetId == preset.id,
                                 onClick = { onSelectPreset(preset.id) },
                                 modifier = Modifier
@@ -456,24 +513,43 @@ fun StudioScreen(
                 }
             }
 
-            // Multi-Select Skill Chips / Slash-Command Selector
+            // 6. Katalog 48+ Preset Berkotak (Grid Cards A-F)
             item {
                 TonalCard {
                     SectionHeader(
-                        title = "Skill & Slash-Command",
-                        subtitle = "${state.selectedSkillIds.size} dipilih dari ${skills.size} skill",
-                        icon = Icons.Filled.Tune
+                        title = "Katalog Preset Produksi",
+                        subtitle = "${state.selectedSkillIds.size} dipilih dari ${skills.size} preset & template",
+                        icon = Icons.Filled.GridView,
+                        trailing = {
+                            OutlinedButton(
+                                onClick = { showSaveTemplateDialog = true },
+                                modifier = Modifier.testTag("save_studio_as_template_button"),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, KruzenHairline),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.BookmarkAdd,
+                                    contentDescription = "Simpan Template",
+                                    tint = KruzenLavender,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "Simpan Template",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = KruzenLavender
+                                )
+                            }
+                        }
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     OutlinedTextField(
                         value = state.skillFilterQuery,
                         onValueChange = onSkillFilterChange,
-                        placeholder = { Text("Cari /faceless, /jj, lighting, camera…") },
+                        placeholder = { Text("Cari /text-behind-subject, /mirror-ootd, studio, audio…") },
                         leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Filled.Search,
-                                contentDescription = "Cari skill"
-                            )
+                            Icon(Icons.Filled.Search, contentDescription = "Cari preset")
                         },
                         trailingIcon = {
                             if (state.skillFilterQuery.isNotBlank()) {
@@ -490,24 +566,21 @@ fun StudioScreen(
                         colors = kruzenTextFieldColors()
                     )
                     Spacer(modifier = Modifier.height(10.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        filteredSkills.forEach { skill ->
-                            SelectablePill(
-                                label = skill.name,
-                                monoPrefix = skill.slashCommand,
-                                selected = state.selectedSkillIds.contains(skill.id),
-                                onClick = { onToggleSkill(skill.id) },
-                                modifier = Modifier.testTag("skill_chip_${skill.id}")
-                            )
-                        }
-                    }
+                    PresetCategoryFilterRow(
+                        selectedCategory = state.selectedCategoryFilter,
+                        totalCount = skills.size,
+                        onSelectCategory = onSelectCategoryFilter
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    PresetGridCatalogSection(
+                        skills = filteredSkills,
+                        selectedIds = state.selectedSkillIds,
+                        onCardClick = { skill -> onToggleSkill(skill.id) }
+                    )
                 }
             }
 
-            // Error display + Generate CTA
+            // 7. Error Display + Generate CTA
             item {
                 AnimatedVisibility(visible = !state.generationError.isNullOrBlank()) {
                     TonalCard(
@@ -554,7 +627,7 @@ fun StudioScreen(
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = "Meracik Prompt Multimodal…",
+                            text = "Meracik Produksi v3.0…",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
@@ -566,7 +639,7 @@ fun StudioScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Racik & Simpan Proyek",
+                            text = "Racik & Simpan Proyek v3.0",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -574,150 +647,26 @@ fun StudioScreen(
                 }
             }
 
-            // Inline 3-Tab Output when generated or opened from Projects
+            // 8. v3.0 Output Package (Master Prompt + 4 Tabs + ZIP Export)
             if (state.outputBundle != null) {
                 item {
+                    val safeSlug = state.projectName.ifBlank { "kruzen_project" }
+                        .lowercase(Locale.ROOT)
+                        .replace(Regex("[^a-z0-9]+"), "_")
+                        .take(28)
                     StudioOutputSection(
                         bundle = state.outputBundle,
                         activeOutputTab = state.activeOutputTab,
                         onSelectOutputTab = onSelectOutputTab,
+                        onExportProjectZipClick = {
+                            exportActiveZipLauncher.launch("${safeSlug}_$stamp.zip")
+                        },
                         onCopied = onCopied
                     )
                 }
             }
 
             item { Spacer(modifier = Modifier.height(12.dp)) }
-        }
-    }
-}
-
-@Composable
-private fun PhotoSlotBox(
-    modifier: Modifier,
-    title: String,
-    badgeText: String,
-    badgeHighlight: Boolean,
-    imagePath: String?,
-    metaText: String,
-    isCompressing: Boolean,
-    placeholderIcon: ImageVector,
-    testTag: String,
-    onPickClick: () -> Unit,
-    onClearClick: () -> Unit
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(KruzenSurfaceElevated)
-            .border(1.dp, KruzenHairline, RoundedCornerShape(14.dp))
-            .padding(10.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            TagBadge(
-                text = badgeText,
-                containerColor = if (badgeHighlight) KruzenLavenderContainer else KruzenSurface,
-                textColor = if (badgeHighlight) KruzenOnLavenderContainer else KruzenTextSecondary
-            )
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(132.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(KruzenSurface)
-                .border(1.dp, KruzenHairline, RoundedCornerShape(12.dp))
-                .clickable(onClick = onPickClick)
-                .testTag(testTag),
-            contentAlignment = Alignment.Center
-        ) {
-            when {
-                isCompressing -> {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(24.dp),
-                            color = KruzenLavender,
-                            strokeWidth = 2.dp
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "Kompresi…",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = KruzenTextSecondary
-                        )
-                    }
-                }
-                !imagePath.isNullOrBlank() -> {
-                    AsyncImage(
-                        model = File(imagePath),
-                        contentDescription = title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    IconButton(
-                        onClick = onClearClick,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(4.dp)
-                            .size(32.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(KruzenBg.copy(alpha = 0.78f))
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Hapus foto",
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-                else -> {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = placeholderIcon,
-                            contentDescription = title,
-                            tint = KruzenLavender,
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "Ketuk Pilih Foto",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = KruzenTextSecondary
-                        )
-                    }
-                }
-            }
-        }
-
-        if (metaText.isNotBlank()) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = metaText,
-                fontFamily = JetBrainsMono,
-                style = MaterialTheme.typography.labelSmall,
-                color = KruzenMint,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
     }
 }

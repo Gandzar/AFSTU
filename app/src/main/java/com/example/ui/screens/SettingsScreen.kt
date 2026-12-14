@@ -114,6 +114,8 @@ fun SettingsScreen(
     onExportJsonUri: (Uri) -> Unit,
     onExportZipUri: (Uri) -> Unit,
     onImportBackupUri: (Uri, BackupImportMode) -> Unit,
+    onExportTemplatesJsonUri: (Uri, Boolean) -> Unit,
+    onImportTemplatesJsonUri: (Uri, BackupImportMode) -> Unit,
     onClearLogs: () -> Unit
 ) {
     var keyDraft by remember { mutableStateOf(settings.apiKey) }
@@ -122,6 +124,8 @@ fun SettingsScreen(
     var selectedFamilyFilter by remember { mutableStateOf("Semua") }
     var customModelDraft by remember { mutableStateOf("") }
     var pendingBackupUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingTemplateJsonUri by remember { mutableStateOf<Uri?>(null) }
+    var exportIncludeBuiltIn by remember { mutableStateOf(true) }
 
     LaunchedEffect(settings.apiKey) {
         if (keyDraft.isBlank() && settings.apiKey.isNotBlank()) {
@@ -164,6 +168,22 @@ fun SettingsScreen(
         }
     }
 
+    val exportTemplatesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            onExportTemplatesJsonUri(uri, exportIncludeBuiltIn)
+        }
+    }
+
+    val importTemplatesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            pendingTemplateJsonUri = uri
+        }
+    }
+
     if (pendingBackupUri != null) {
         val targetUri = pendingBackupUri!!
         AlertDialog(
@@ -201,6 +221,47 @@ fun SettingsScreen(
                         }
                     ) {
                         Text("Timpa (Replace)", color = KruzenError)
+                    }
+                }
+            }
+        )
+    }
+
+    if (pendingTemplateJsonUri != null) {
+        val targetUri = pendingTemplateJsonUri!!
+        AlertDialog(
+            onDismissRequest = { pendingTemplateJsonUri = null },
+            containerColor = KruzenSurfaceElevated,
+            title = { Text("Impor Template (.JSON)") },
+            text = {
+                Text("Pilih Gabung untuk menambahkan template dari JSON ke koleksi saat ini, atau Timpa untuk mengganti template kustom.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onImportTemplatesJsonUri(targetUri, BackupImportMode.MERGE)
+                        pendingTemplateJsonUri = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = KruzenLavender,
+                        contentColor = KruzenOnLavender
+                    )
+                ) {
+                    Text("Gabung (Merge)")
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { pendingTemplateJsonUri = null }) {
+                        Text("Batal")
+                    }
+                    TextButton(
+                        onClick = {
+                            onImportTemplatesJsonUri(targetUri, BackupImportMode.REPLACE)
+                            pendingTemplateJsonUri = null
+                        }
+                    ) {
+                        Text("Timpa Kustom", color = KruzenError)
                     }
                 }
             }
@@ -605,6 +666,81 @@ fun SettingsScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Impor Backup Proyek (.JSON / .ZIP)")
+                    }
+                }
+            }
+
+            // 3B. Ekspor & Impor Template Preset (.JSON)
+            item {
+                TonalCard {
+                    SectionHeader(
+                        title = "Ekspor & Impor Template (.JSON)",
+                        subtitle = "Simpan atau bagikan template bawaan maupun kustom",
+                        icon = Icons.Filled.Backup
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                exportIncludeBuiltIn = true
+                                exportTemplatesLauncher.launch("kruzen_all_templates_$stamp.json")
+                            },
+                            enabled = !diagnostics.isBackupBusy,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .testTag("settings_export_all_templates"),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, KruzenHairline)
+                        ) {
+                            Icon(imageVector = Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Ekspor Semua")
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                exportIncludeBuiltIn = false
+                                exportTemplatesLauncher.launch("kruzen_custom_templates_$stamp.json")
+                            },
+                            enabled = !diagnostics.isBackupBusy,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .testTag("settings_export_custom_templates"),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, KruzenHairline)
+                        ) {
+                            Icon(imageVector = Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Ekspor Kustom")
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = {
+                            importTemplatesLauncher.launch(arrayOf("application/json", "*/*"))
+                        },
+                        enabled = !diagnostics.isBackupBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("settings_import_templates_json"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, KruzenLavender.copy(alpha = 0.45f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Restore,
+                            contentDescription = null,
+                            tint = KruzenLavender,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Impor Template (.JSON)", color = KruzenLavender)
                     }
                 }
             }

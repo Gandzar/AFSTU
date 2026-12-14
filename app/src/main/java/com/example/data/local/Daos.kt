@@ -59,7 +59,7 @@ interface ProjectDao {
 
 @Dao
 interface SkillDao {
-    @Query("SELECT * FROM skills ORDER BY isBuiltIn ASC, category ASC, name ASC")
+    @Query("SELECT * FROM skills ORDER BY isCustomTemplate DESC, isBuiltIn ASC, category ASC, name ASC")
     fun observeAllSkills(): Flow<List<SkillEntity>>
 
     @Query("SELECT * FROM skills")
@@ -69,9 +69,18 @@ interface SkillDao {
     suspend fun getCount(): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(skill: SkillEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(skills: List<SkillEntity>)
 
-    @Query("DELETE FROM skills WHERE isBuiltIn = 0")
+    @Query("DELETE FROM skills WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM skills WHERE isCustomTemplate = 1")
+    suspend fun deleteCustomTemplates()
+
+    @Query("DELETE FROM skills WHERE isBuiltIn = 0 AND isCustomTemplate = 0")
     suspend fun deleteImportedSkills()
 
     @Query("DELETE FROM skills")

@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -31,8 +34,10 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -62,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.ProjectEntity
+import com.example.data.model.RenderStyleOption
 import com.example.data.model.TargetDuration
 import com.example.ui.ProjectsQueryParams
 import com.example.ui.components.SectionHeader
@@ -75,6 +81,8 @@ import com.example.ui.theme.KruzenError
 import com.example.ui.theme.KruzenHairline
 import com.example.ui.theme.KruzenLavender
 import com.example.ui.theme.KruzenLavenderContainer
+import com.example.ui.theme.KruzenMint
+import com.example.ui.theme.KruzenMintContainer
 import com.example.ui.theme.KruzenOnLavender
 import com.example.ui.theme.KruzenOnLavenderContainer
 import com.example.ui.theme.KruzenSurface
@@ -99,12 +107,34 @@ fun ProjectsScreen(
     onLoadMore: () -> Unit,
     onOpenInStudio: (ProjectEntity) -> Unit,
     onDuplicateProject: (ProjectEntity) -> Unit,
+    onExportProjectZip: (ProjectEntity, Uri) -> Unit,
+    onImportProjectZip: (Uri) -> Unit,
     onTogglePin: (ProjectEntity) -> Unit,
     onDeleteProject: (ProjectEntity) -> Unit,
     onGoToStudio: () -> Unit
 ) {
     var pendingDelete by remember { mutableStateOf<ProjectEntity?>(null) }
+    var pendingExportProject by remember { mutableStateOf<ProjectEntity?>(null) }
     val dateFormat = remember { SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()) }
+    val stampFormat = remember { SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()) }
+
+    val exportProjectZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        val target = pendingExportProject
+        pendingExportProject = null
+        if (uri != null && target != null) {
+            onExportProjectZip(target, uri)
+        }
+    }
+
+    val importProjectZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onImportProjectZip(uri)
+        }
+    }
 
     if (pendingDelete != null) {
         val target = pendingDelete!!
@@ -153,12 +183,26 @@ fun ProjectsScreen(
                         subtitle = "$totalCount Proyek Tersimpan secara lokal",
                         icon = Icons.Filled.FolderOpen,
                         trailing = {
-                            TagBadge(
-                                text = "$totalCount SKU",
-                                containerColor = KruzenLavenderContainer,
-                                textColor = KruzenOnLavenderContainer,
-                                isMono = true
-                            )
+                            OutlinedButton(
+                                onClick = {
+                                    importProjectZipLauncher.launch(
+                                        arrayOf("application/zip", "application/x-zip-compressed", "*/*")
+                                    )
+                                },
+                                modifier = Modifier.testTag("import_single_project_zip_button"),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, KruzenLavender.copy(alpha = 0.45f)),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.UploadFile,
+                                    contentDescription = "Impor Proyek ZIP",
+                                    tint = KruzenLavender,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Impor ZIP", style = MaterialTheme.typography.labelSmall, color = KruzenLavender)
+                            }
                         }
                     )
                     Spacer(modifier = Modifier.height(12.dp))
@@ -271,6 +315,14 @@ fun ProjectsScreen(
                         formattedDate = dateFormat.format(Date(project.updatedAt)),
                         onOpen = { onOpenInStudio(project) },
                         onDuplicate = { onDuplicateProject(project) },
+                        onExportZip = {
+                            pendingExportProject = project
+                            val slug = project.title.lowercase(Locale.ROOT)
+                                .replace(Regex("[^a-z0-9]+"), "_")
+                                .take(26)
+                                .ifBlank { "kruzen_project" }
+                            exportProjectZipLauncher.launch("${slug}_${stampFormat.format(Date())}.zip")
+                        },
                         onTogglePin = { onTogglePin(project) },
                         onDelete = { pendingDelete = project }
                     )
@@ -308,11 +360,13 @@ private fun ProjectWorkspaceCard(
     formattedDate: String,
     onOpen: () -> Unit,
     onDuplicate: () -> Unit,
+    onExportZip: () -> Unit,
     onTogglePin: () -> Unit,
     onDelete: () -> Unit
 ) {
     val dur = TargetDuration.fromName(project.durationKey)
-    val tags = project.tagsCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }.take(5)
+    val renderStyle = RenderStyleOption.fromKey(project.renderStyleKey)
+    val tags = project.tagsCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }.take(4)
 
     TonalCard(
         borderColor = if (project.isPinned) KruzenAmber.copy(alpha = 0.45f) else KruzenHairline
@@ -425,7 +479,12 @@ private fun ProjectWorkspaceCard(
                         textColor = KruzenOnLavenderContainer
                     )
                     TagBadge(text = project.aspectRatio, isMono = true)
-                    tags.drop(2).forEach { tag ->
+                    TagBadge(
+                        text = renderStyle.title,
+                        containerColor = KruzenMintContainer,
+                        textColor = KruzenMint
+                    )
+                    tags.drop(3).forEach { tag ->
                         TagBadge(text = tag)
                     }
                 }
@@ -436,12 +495,12 @@ private fun ProjectWorkspaceCard(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Button(
                 onClick = onOpen,
                 modifier = Modifier
-                    .weight(1f)
+                    .weight(1.2f)
                     .height(44.dp)
                     .testTag("open_project_${project.id}"),
                 shape = RoundedCornerShape(12.dp),
@@ -449,16 +508,16 @@ private fun ProjectWorkspaceCard(
                     containerColor = KruzenLavender,
                     contentColor = KruzenOnLavender
                 ),
-                contentPadding = PaddingValues(horizontal = 12.dp)
+                contentPadding = PaddingValues(horizontal = 10.dp)
             ) {
                 Icon(
                     imageVector = Icons.Filled.Edit,
                     contentDescription = null,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(15.dp)
                 )
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(5.dp))
                 Text(
-                    text = "Buka & Edit",
+                    text = "Buka",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -476,17 +535,43 @@ private fun ProjectWorkspaceCard(
                     containerColor = KruzenSurface,
                     contentColor = KruzenLavender
                 ),
-                contentPadding = PaddingValues(horizontal = 12.dp)
+                contentPadding = PaddingValues(horizontal = 8.dp)
             ) {
                 Icon(
                     imageVector = Icons.Filled.ContentCopy,
                     contentDescription = null,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(15.dp)
                 )
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                    text = "Duplikat 1-Tap",
-                    style = MaterialTheme.typography.labelLarge
+                    text = "Salin",
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
+
+            OutlinedButton(
+                onClick = onExportZip,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .testTag("export_project_zip_${project.id}"),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, KruzenLavender.copy(alpha = 0.45f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = KruzenSurface,
+                    contentColor = KruzenLavender
+                ),
+                contentPadding = PaddingValues(horizontal = 8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.FolderZip,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "ZIP",
+                    style = MaterialTheme.typography.labelMedium
                 )
             }
         }

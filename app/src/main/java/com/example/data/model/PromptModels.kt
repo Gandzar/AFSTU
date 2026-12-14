@@ -32,6 +32,150 @@ enum class AspectRatioOption(
     }
 }
 
+enum class RenderStyleOption(
+    val key: String,
+    val title: String,
+    val subtitle: String,
+    val promptDirective: String
+) {
+    REALISTIC_HUMAN(
+        "REALISTIC_HUMAN",
+        "Manusia Asli",
+        "Hyper-Realistic Smartphone / Studio Camera",
+        "Hyper-realistic live-action smartphone & commercial studio photography/video, authentic skin pores, natural fabric weave, real optical depth of field, physically accurate floor contact shadows."
+    ),
+    CGI_3D_UE5(
+        "CGI_3D_UE5",
+        "3D Asli / UE5 CGI",
+        "Unreal Engine 5 Photorealistic CGI",
+        "Unreal Engine 5 photorealistic 3D CGI render, Lumen global illumination, ray-traced reflections, physically-based fabric shaders, crisp contact shadows."
+    ),
+    ANIME_3D_STYLISED(
+        "ANIME_3D_STYLISED",
+        "3D Anime Stylised",
+        "Blender / Hoyoverse / Pixar-Anime 3D Render",
+        "High-end 3D stylised anime render (Blender / Hoyoverse / Pixar-Anime aesthetic), clean cel-shaded specular highlights, expressive stylized proportions, accurate studio lighting and grounded floor contact shadows."
+    ),
+    HYBRID_2D_IN_REAL_STUDIO(
+        "HYBRID_2D_IN_REAL_STUDIO",
+        "Hybrid 2D Anime + Studio Nyata",
+        "Karakter 2D anime clean berpadu latar kamar foto realistis",
+        "Mixed-media hybrid composition: crisp 2D clean-line anime character integrated seamlessly inside a photorealistic real-world studio room with matching environmental lighting bounce and natural cast shadows on the floor."
+    ),
+    HYBRID_ANIME_HEAD_REAL_BODY(
+        "HYBRID_ANIME_HEAD_REAL_BODY",
+        "Hybrid Kepala Anime + Tubuh Asli",
+        "Wajah & rambut anime menyatu mulus dengan tubuh & baju nyata",
+        "Seamless hybrid aesthetic: expressive stylized anime head, face, and hair blended cleanly onto realistic human body proportions wearing photorealistic real-world fabric textures and true garment drape."
+    );
+
+    companion object {
+        fun fromKey(key: String): RenderStyleOption =
+            entries.firstOrNull { it.key == key } ?: REALISTIC_HUMAN
+    }
+}
+
+enum class PersonTypeOption(
+    val key: String,
+    val title: String,
+    val subtitle: String,
+    val promptDirective: String
+) {
+    INDO_CASUAL_GIRL(
+        "INDO_CASUAL_GIRL",
+        "Cewek Indo Casual-Aesthetic",
+        "Rambut terurai/ikat setengah, proporsi natural",
+        "Young Indonesian woman, casual-aesthetic styling, soft half-up or loose natural dark hair, warm natural skin tone, friendly relatable creator posture."
+    ),
+    INDO_CLEAN_GUY(
+        "INDO_CLEAN_GUY",
+        "Cowok Indo Clean-Streetwear",
+        "Proporsi atletis/casual, gaya santai",
+        "Young Indonesian man, clean-streetwear look, athletic-casual proportions, neat modern haircut, relaxed confident posture."
+    ),
+    HIJABERS_MINIMALIST(
+        "HIJABERS_MINIMALIST",
+        "Hijabers Modern Minimalist",
+        "Styling hijab rapi, siluet modest anggun",
+        "Young Indonesian hijabi woman, modern minimalist draped hijab, neat modest silhouette, graceful natural hand gestures."
+    ),
+    ANIME_VTUBER(
+        "ANIME_VTUBER",
+        "Karakter Anime / VTuber",
+        "Ekspresif, mata berbinar, gestur lincah",
+        "Expressive anime / VTuber character, sparkling detailed eyes, dynamic hair movement, lively energetic idol/creator gestures."
+    ),
+    FACELESS_NECK_DOWN(
+        "FACELESS_NECK_DOWN",
+        "Faceless / Neck-Down Mirror POV",
+        "Leher ke bawah di depan cermin berdiri, satu tangan pegang HP",
+        "Faceless neck-down mirror POV framing in front of a full-length standing mirror: one hand naturally holding a smartphone at chest height, the other hand interacting directly with the garment, fabric, or product."
+    );
+
+    companion object {
+        fun fromKey(key: String): PersonTypeOption =
+            entries.firstOrNull { it.key == key } ?: INDO_CASUAL_GIRL
+    }
+}
+
+enum class PresetCategory(
+    val code: String,
+    val displayTitle: String,
+    val shortTitle: String,
+    val folderKey: String
+) {
+    STUDIO_BG("A", "Studio & Latar", "Studio", "studio"),
+    MOTION_CHOREO("B", "Gerakan & Koreografi", "Gerakan", "motion"),
+    TEXT_MOTION("C", "Teks Animasi & Motion", "Teks & HUD", "text_motion"),
+    CAMERA_EDIT("D", "Kamera & Editan Pro", "Kamera", "camera"),
+    LIGHTING_TEXTURE("E", "Pencahayaan & Tekstur", "Lighting", "lighting"),
+    AUDIO_SFX("F", "Suara, VO & SFX", "Audio & SFX", "audio");
+
+    companion object {
+        fun fromFolderOrCode(raw: String): PresetCategory? {
+            val lower = raw.trim().lowercase()
+            return entries.firstOrNull {
+                it.folderKey == lower || it.code.lowercase() == lower
+            } ?: when (lower) {
+                "pose", "action", "outfit", "product" -> MOTION_CHOREO
+                "transition", "speed", "jj" -> CAMERA_EDIT
+                "voice", "hook", "copy", "silent" -> AUDIO_SFX
+                "faceless", "faceswap" -> MOTION_CHOREO
+                else -> null
+            }
+        }
+    }
+}
+
+enum class SlotRole(
+    val label: String,
+    val isMandatory: Boolean
+) {
+    PRIMARY_PRODUCT("Produk Utama", true),
+    MODEL_PERSON("Model / Orang", false),
+    STUDIO_BG("Studio / Latar", false),
+    ACCESSORY_MOTION("Aksesoris / Gerakan", false)
+}
+
+enum class MediaType {
+    IMAGE,
+    VIDEO
+}
+
+@JsonClass(generateAdapter = true)
+data class ReferenceSlotItem(
+    val slotId: String,
+    val role: SlotRole,
+    val categoryLabel: String,
+    val mediaType: MediaType = MediaType.IMAGE,
+    val localMediaPath: String = "",
+    val thumbnailPath: String = "",
+    val keyframePaths: List<String> = emptyList(),
+    val durationMs: Long = 0L,
+    val metaText: String = "",
+    val note: String = ""
+)
+
 @JsonClass(generateAdapter = true)
 data class GeminiModelInfo(
     val modelId: String,
@@ -109,7 +253,6 @@ object GeminiModelCatalog {
 
     fun mergeWithBuiltIn(synced: List<GeminiModelInfo>): List<GeminiModelInfo> {
         val byId = LinkedHashMap<String, GeminiModelInfo>()
-        // Keep built-in latest defaults first if not overridden, or update metadata when synced
         val syncedMap = synced.associateBy { it.modelId }
         builtInLatestModels.forEach { builtIn ->
             val live = syncedMap[builtIn.modelId]
@@ -171,6 +314,15 @@ data class VideoSceneSegment(
 )
 
 @JsonClass(generateAdapter = true)
+data class EditingBlueprint(
+    val maskingGuide: String = "",
+    val fontRecommendation: String = "",
+    val introOutroAnimation: String = "",
+    val calloutPlacements: String = "",
+    val editorTips: String = ""
+)
+
+@JsonClass(generateAdapter = true)
 data class VoTimestampLine(
     val timeRange: String = "",
     val intonationCue: String = "",
@@ -178,19 +330,55 @@ data class VoTimestampLine(
 )
 
 @JsonClass(generateAdapter = true)
+data class SfxCueLine(
+    val timeRange: String = "",
+    val sfxName: String = "",
+    val placementNote: String = ""
+)
+
+@JsonClass(generateAdapter = true)
 data class VoiceOverAndCopy(
     val onScreenHooks: List<String> = emptyList(),
     val voiceOverSegments: List<VoTimestampLine> = emptyList(),
+    val sfxTimeline: List<SfxCueLine> = emptyList(),
+    val bgmRecommendation: String = "",
     val affiliateCaption: String = "",
     val hashtags: List<String> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)
 data class GeneratedPromptBundle(
+    val masterPromptAllInOne: String = "",
     val visualAnalysis: VisualAnalysis = VisualAnalysis(),
     val lookbookPrompts: List<LookbookVariation> = emptyList(),
     val videoScenes: List<VideoSceneSegment> = emptyList(),
+    val editingBlueprint: EditingBlueprint = EditingBlueprint(),
     val voiceOverAndCopy: VoiceOverAndCopy = VoiceOverAndCopy()
+)
+
+@JsonClass(generateAdapter = true)
+data class TemplateJsonItem(
+    val id: String = "",
+    val name: String = "",
+    val iconKey: String = "auto_awesome",
+    val category: String = "studio",
+    val slashCommand: String = "",
+    val summary: String = "",
+    val renderStyleKey: String = "",
+    val personTypeKey: String = "",
+    val studioPresetId: String = "",
+    val promptInstructions: String = "",
+    val motionTextGuide: String = "",
+    val soundDesignGuide: String = "",
+    val isCustom: Boolean = true
+)
+
+@JsonClass(generateAdapter = true)
+data class TemplatePackJson(
+    val app: String = "Kruzen Affiliate Studio",
+    val schemaVersion: Int = 3,
+    val exportedAt: Long = 0L,
+    val templates: List<TemplateJsonItem> = emptyList()
 )
 
 data class ApiLogEntry(

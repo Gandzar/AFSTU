@@ -15,21 +15,32 @@ import com.example.data.model.AspectRatioOption
 import com.example.data.model.GeminiModelInfo
 import com.example.data.model.GeneratedPromptBundle
 import com.example.data.model.LogLevel
+import com.example.data.model.MediaType
+import com.example.data.model.PersonTypeOption
+import com.example.data.model.ReferenceSlotItem
+import com.example.data.model.RenderStyleOption
+import com.example.data.model.SlotRole
 import com.example.data.model.TargetDuration
 import com.example.engine.AfskilZipParser
 import com.example.engine.BackupImportMode
 import com.example.engine.BackupManager
-import com.example.engine.CompressedImageResult
 import com.example.engine.ImageCompressor
+import com.example.engine.ImportedProjectZipResult
+import com.example.engine.ProjectZipManager
+import com.example.engine.TemplateJsonCodec
+import com.example.engine.VideoKeyframeExtractor
 import com.example.engine.ZipImportResult
+import com.example.network.EncodedMediaFrame
 import com.example.network.GeminiGenerationRequest
 import com.example.network.GeminiRestClient
+import com.example.network.ResolvedReferenceSlot
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -44,6 +55,9 @@ class KruzenRepository(private val context: Context) {
 
     val settingsStore = SettingsDataStore(context)
     val imageCompressor = ImageCompressor(context)
+    val videoExtractor = VideoKeyframeExtractor(context, imageCompressor)
+    private val templateJsonCodec = TemplateJsonCodec(context)
+    private val projectZipManager = ProjectZipManager(context, imageCompressor, videoExtractor, templateJsonCodec)
     private val zipParser = AfskilZipParser(context)
     private val geminiClient = GeminiRestClient()
     private val backupManager = BackupManager(context, imageCompressor)
@@ -55,11 +69,23 @@ class KruzenRepository(private val context: Context) {
 
     suspend fun ensureSeededDefaults() {
         val now = System.currentTimeMillis()
-        if (presetDao.getCount() == 0) {
-            presetDao.upsertAll(DefaultAfskilLibrary.defaultPresets(now))
+        val existingPresets = presetDao.getAllOnce()
+        val existingPresetIds = existingPresets.map { it.id }.toSet()
+        val missingPresets = DefaultAfskilLibrary.defaultPresets(now).filter { !existingPresetIds.contains(it.id) }
+        if (missingPresets.isNotEmpty()) {
+            presetDao.upsertAll(missingPresets)
         }
-        if (skillDao.getCount() == 0) {
-            skillDao.upsertAll(DefaultAfskilLibrary.defaultSkills(now))
+
+        val existingSkills = skillDao.getAllOnce()
+        // Remove legacy v1/v2 built-in skills so the 48-preset v3.0 catalog stays clean, while keeping custom & ZIP skills
+        existingSkills
+            .filter { it.isBuiltIn && !it.isCustomTemplate && !it.id.startsWith("v3_") }
+            .forEach { skillDao.deleteById(it.id) }
+
+        val currentSkillIds = skillDao.getAllOnce().map { it.id }.toSet()
+        val missingV3Skills = DefaultAfskilLibrary.defaultSkills(now).filter { !currentSkillIds.contains(it.id) }
+        if (missingV3Skills.isNotEmpty()) {
+            skillDao.upsertAll(missingV3Skills)
         }
     }
 
@@ -137,42 +163,98 @@ class KruzenRepository(private val context: Context) {
         }
     }
 
-    suspend fun compressPickedImage(uri: Uri): CompressedImageResult {
-        val result = imageCompressor.compressFromUri(uri)
-        val kb = (result.sizeBytes / 1024).coerceAtLeast(1)
-        addLog(
-            LogLevel.INFO,
-            "Kompresi Gambar Otomatis",
-            "${result.width}x${result.height}px (${kb} KB WebP)"
-        )
-        return result
+    suspend fun processSlotMedia(uri: Uri, slot: ReferenceSlotItem): ReferenceSlotItem {
+        val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
+        val uriHint = uri.toString().lowercase()
+        val isVideo = mime.startsWith("video/") || uriHint.endsWith(".mp4") || uriHint.endsWith(".webm")
+
+        return if (isVideo) {
+            val vid = videoExtractor.processVideoUri(uri)
+            val durLabel = VideoKeyframeExtractor.formatDuration(vid.durationMs)
+            addLog(
+                LogLevel.INFO,
+                "Video Referensi Diekstrak",
+                "${slot.categoryLabel}: $durLabel • ${vid.keyframePaths.size} keyframe WebP"
+            )
+            slot.copy(
+                mediaType = MediaType.VIDEO,
+                localMediaPath = vid.videoPath,
+                thumbnailPath = vid.thumbnailPath,
+                keyframePaths = vid.keyframePaths,
+                durationMs = vid.durationMs,
+                metaText = "Video $durLabel • ${vid.keyframePaths.size} frame"
+            )
+        } else {
+            val img = imageCompressor.compressFromUri(uri)
+            val kb = (img.sizeBytes / 1024).coerceAtLeast(1)
+            addLog(
+                LogLevel.INFO,
+                "Kompresi Gambar Slot",
+                "${slot.categoryLabel}: ${img.width}x${img.height}px (${kb} KB WebP)"
+            )
+            slot.copy(
+                mediaType = MediaType.IMAGE,
+                localMediaPath = img.filePath,
+                thumbnailPath = img.filePath,
+                keyframePaths = listOf(img.filePath),
+                durationMs = 0L,
+                metaText = "${img.width}×${img.height}px • $kb KB WebP"
+            )
+        }
     }
 
     suspend fun generateAndSaveProject(
         editingProjectId: String?,
         projectName: String,
         productNotes: String,
-        productImagePath: String,
-        modelImagePath: String?,
+        referenceSlots: List<ReferenceSlotItem>,
         duration: TargetDuration,
         aspectRatio: AspectRatioOption,
+        renderStyle: RenderStyleOption,
+        personType: PersonTypeOption,
         preset: StudioPresetEntity?,
         selectedSkills: List<SkillEntity>
     ): Result<Pair<ProjectEntity, GeneratedPromptBundle>> {
         val settings = settingsStore.settingsFlow.first()
+        val activeSlotCount = referenceSlots.count { it.localMediaPath.isNotBlank() || it.thumbnailPath.isNotBlank() }
         addLog(
             LogLevel.INFO,
-            "Generasi Prompt Dimulai",
-            "Model: ${settings.selectedModel.modelId} | Durasi: ${duration.shortLabel} | Skill: ${selectedSkills.size}"
+            "Generasi v3.0 Dimulai",
+            "Model: ${settings.selectedModel.modelId} | Gaya: ${renderStyle.title} | Slot: $activeSlotCount | Preset: ${selectedSkills.size}"
         )
 
         return runCatching {
-            val (prodMime, prodB64) = imageCompressor.encodeFileToBase64(productImagePath)
-                ?: throw IllegalStateException("Foto produk tidak ditemukan. Pilih ulang gambar produk.")
+            val resolvedSlots = mutableListOf<ResolvedReferenceSlot>()
+            for (slot in referenceSlots) {
+                val framePaths = when {
+                    slot.keyframePaths.isNotEmpty() -> slot.keyframePaths
+                    slot.thumbnailPath.isNotBlank() -> listOf(slot.thumbnailPath)
+                    slot.localMediaPath.isNotBlank() && slot.mediaType == MediaType.IMAGE -> listOf(slot.localMediaPath)
+                    else -> emptyList()
+                }
+                val encodedFrames = framePaths.mapNotNull { path ->
+                    imageCompressor.encodeFileToBase64(path)?.let { (mime, b64) ->
+                        EncodedMediaFrame(mimeType = mime, base64 = b64)
+                    }
+                }
+                if (encodedFrames.isNotEmpty()) {
+                    resolvedSlots.add(
+                        ResolvedReferenceSlot(
+                            slotId = slot.slotId,
+                            role = slot.role,
+                            categoryLabel = slot.categoryLabel,
+                            mediaType = slot.mediaType,
+                            durationMs = slot.durationMs,
+                            note = slot.note,
+                            frames = encodedFrames
+                        )
+                    )
+                }
+            }
 
-            val modelData = if (!modelImagePath.isNullOrBlank()) {
-                imageCompressor.encodeFileToBase64(modelImagePath)
-            } else null
+            if (resolvedSlots.none { it.role == SlotRole.PRIMARY_PRODUCT && it.frames.isNotEmpty() }) {
+                throw IllegalStateException("Slot 1 (Produk Utama) wajib diisi foto atau video sebelum meracik prompt.")
+            }
 
             val bundle = geminiClient.generateAffiliatePrompts(
                 GeminiGenerationRequest(
@@ -182,12 +264,11 @@ class KruzenRepository(private val context: Context) {
                     productNotes = productNotes,
                     duration = duration,
                     aspectRatio = aspectRatio,
+                    renderStyle = renderStyle,
+                    personType = personType,
                     preset = preset,
                     skills = selectedSkills,
-                    productImageMime = prodMime,
-                    productImageBase64 = prodB64,
-                    modelImageMime = modelData?.first,
-                    modelImageBase64 = modelData?.second
+                    referenceSlots = resolvedSlots
                 )
             )
 
@@ -200,16 +281,26 @@ class KruzenRepository(private val context: Context) {
             val combinedTags = listOfNotNull(
                 aspectRatio.ratio,
                 duration.shortLabel,
+                renderStyle.title,
                 presetTag,
                 skillTags.takeIf { it.isNotBlank() }
             ).joinToString(",")
+
+            val primarySlot = referenceSlots.firstOrNull { it.role == SlotRole.PRIMARY_PRODUCT }
+            val modelSlot = referenceSlots.firstOrNull { it.role == SlotRole.MODEL_PERSON }
+            val primaryThumb = primarySlot?.let {
+                it.thumbnailPath.ifBlank { it.localMediaPath }
+            }.orEmpty()
+            val modelThumb = modelSlot?.let {
+                it.thumbnailPath.ifBlank { it.localMediaPath }
+            }?.takeIf { it.isNotBlank() }
 
             val entity = ProjectEntity(
                 id = resolvedId,
                 title = projectName.trim().ifBlank { "Proyek Affiliate ${timeFormatter.format(Date(now))}" },
                 notes = productNotes.trim(),
-                productImagePath = productImagePath,
-                modelImagePath = modelImagePath,
+                productImagePath = primaryThumb,
+                modelImagePath = modelThumb,
                 durationKey = duration.name,
                 aspectRatio = aspectRatio.ratio,
                 selectedPresetId = preset?.id.orEmpty(),
@@ -218,7 +309,10 @@ class KruzenRepository(private val context: Context) {
                 generatedOutputJson = geminiClient.serializeBundle(bundle),
                 isPinned = existing?.isPinned ?: false,
                 createdAt = existing?.createdAt ?: now,
-                updatedAt = now
+                updatedAt = now,
+                renderStyleKey = renderStyle.key,
+                personTypeKey = personType.key,
+                referenceSlotsJson = projectZipManager.serializeSlots(referenceSlots)
             )
 
             projectDao.upsert(entity)
@@ -226,8 +320,8 @@ class KruzenRepository(private val context: Context) {
         }.onSuccess { (entity, _) ->
             addLog(
                 LogLevel.SUCCESS,
-                "Proyek Tersimpan",
-                "${entity.title} • 3 Lookbook + Video Detik-per-Detik + VO siap."
+                "Proyek v3.0 Tersimpan",
+                "${entity.title} • Master Prompt + Video Scene + Editing Blueprint + VO/SFX siap."
             )
         }.onFailure { err ->
             addLog(
@@ -240,15 +334,79 @@ class KruzenRepository(private val context: Context) {
 
     fun parseBundle(json: String): GeneratedPromptBundle? = geminiClient.deserializeBundle(json)
 
+    fun parseProjectSlots(project: ProjectEntity): List<ReferenceSlotItem> {
+        val parsed = projectZipManager.parseSlots(project.referenceSlotsJson)
+        if (parsed.isNotEmpty()) return parsed
+        val fallback = mutableListOf<ReferenceSlotItem>()
+        fallback.add(
+            ReferenceSlotItem(
+                slotId = "slot_1",
+                role = SlotRole.PRIMARY_PRODUCT,
+                categoryLabel = "Produk Utama",
+                mediaType = MediaType.IMAGE,
+                localMediaPath = project.productImagePath,
+                thumbnailPath = project.productImagePath,
+                keyframePaths = if (project.productImagePath.isNotBlank()) listOf(project.productImagePath) else emptyList(),
+                metaText = if (project.productImagePath.isNotBlank()) "Dimuat dari Proyek" else ""
+            )
+        )
+        fallback.add(
+            ReferenceSlotItem(
+                slotId = "slot_2",
+                role = SlotRole.MODEL_PERSON,
+                categoryLabel = "Model / Orang",
+                mediaType = MediaType.IMAGE,
+                localMediaPath = project.modelImagePath.orEmpty(),
+                thumbnailPath = project.modelImagePath.orEmpty(),
+                keyframePaths = if (!project.modelImagePath.isNullOrBlank()) listOf(project.modelImagePath) else emptyList(),
+                metaText = if (!project.modelImagePath.isNullOrBlank()) "Dimuat dari Proyek" else ""
+            )
+        )
+        fallback.add(
+            ReferenceSlotItem(
+                slotId = "slot_3",
+                role = SlotRole.STUDIO_BG,
+                categoryLabel = "Studio / Latar"
+            )
+        )
+        return fallback
+    }
+
     suspend fun duplicateProject(project: ProjectEntity): ProjectEntity {
         val now = System.currentTimeMillis()
-        val copiedProductImg = imageCompressor.duplicateImageFile(project.productImagePath).orEmpty()
-        val copiedModelImg = imageCompressor.duplicateImageFile(project.modelImagePath)
+        val originalSlots = parseProjectSlots(project)
+        val clonedSlots = originalSlots.map { slot ->
+            val copiedMedia = if (slot.mediaType == MediaType.VIDEO) {
+                videoExtractor.duplicateVideoFile(slot.localMediaPath).orEmpty()
+            } else {
+                imageCompressor.duplicateImageFile(slot.localMediaPath).orEmpty()
+            }
+            val copiedThumb = if (slot.thumbnailPath == slot.localMediaPath) {
+                copiedMedia
+            } else {
+                imageCompressor.duplicateImageFile(slot.thumbnailPath).orEmpty()
+            }
+            val copiedKeyframes = slot.keyframePaths.mapNotNull { kf ->
+                if (kf == slot.localMediaPath) copiedMedia.takeIf { it.isNotBlank() }
+                else imageCompressor.duplicateImageFile(kf)
+            }
+            slot.copy(
+                localMediaPath = copiedMedia,
+                thumbnailPath = copiedThumb,
+                keyframePaths = copiedKeyframes
+            )
+        }
+        val primaryThumb = clonedSlots.firstOrNull { it.role == SlotRole.PRIMARY_PRODUCT }
+            ?.let { it.thumbnailPath.ifBlank { it.localMediaPath } }.orEmpty()
+        val modelThumb = clonedSlots.firstOrNull { it.role == SlotRole.MODEL_PERSON }
+            ?.let { it.thumbnailPath.ifBlank { it.localMediaPath } }?.takeIf { it.isNotBlank() }
+
         val clone = project.copy(
             id = UUID.randomUUID().toString(),
             title = "${project.title} (Salinan)",
-            productImagePath = copiedProductImg,
-            modelImagePath = copiedModelImg,
+            productImagePath = primaryThumb,
+            modelImagePath = modelThumb,
+            referenceSlotsJson = projectZipManager.serializeSlots(clonedSlots),
             isPinned = false,
             createdAt = now,
             updatedAt = now
@@ -263,10 +421,105 @@ class KruzenRepository(private val context: Context) {
     }
 
     suspend fun deleteProject(project: ProjectEntity) {
-        projectDao.deleteById(project.id)
+        val slots = parseProjectSlots(project)
+        slots.forEach { slot ->
+            if (slot.mediaType == MediaType.VIDEO) {
+                videoExtractor.deleteVideoFile(slot.localMediaPath)
+            } else {
+                imageCompressor.deleteFile(slot.localMediaPath)
+            }
+            imageCompressor.deleteFile(slot.thumbnailPath)
+            slot.keyframePaths.forEach { imageCompressor.deleteFile(it) }
+        }
         imageCompressor.deleteFile(project.productImagePath)
         imageCompressor.deleteFile(project.modelImagePath)
+        projectDao.deleteById(project.id)
         addLog(LogLevel.INFO, "Proyek Dihapus", project.title)
+    }
+
+    // --- Custom Templates & JSON Export/Import ---
+    suspend fun saveCustomTemplate(skill: SkillEntity) {
+        skillDao.upsert(skill.copy(isBuiltIn = false, isCustomTemplate = true, updatedAt = System.currentTimeMillis()))
+        addLog(LogLevel.SUCCESS, "Template Kustom Disimpan", "${skill.slashCommand} • ${skill.name}")
+    }
+
+    suspend fun deleteCustomTemplate(skillId: String) {
+        skillDao.deleteById(skillId)
+        addLog(LogLevel.INFO, "Template Dihapus", skillId)
+    }
+
+    suspend fun exportTemplatesJson(uri: Uri, includeBuiltIn: Boolean): Result<Int> {
+        return runCatching {
+            val allSkills = skillDao.getAllOnce()
+            val count = templateJsonCodec.exportTemplatesToUri(uri, allSkills, includeBuiltIn)
+            if (count == 0) {
+                throw IllegalStateException("Belum ada template kustom untuk diekspor. Centang ekspor semua bawaan atau buat template dulu.")
+            }
+            count
+        }.onSuccess { count ->
+            addLog(LogLevel.SUCCESS, "Ekspor Template JSON", "$count template diekspor ke .json.")
+        }.onFailure { err ->
+            addLog(LogLevel.ERROR, "Ekspor Template Gagal", err.message ?: "Gagal ekspor template JSON.")
+        }
+    }
+
+    suspend fun importTemplatesJson(uri: Uri, mode: BackupImportMode): Result<Int> {
+        return runCatching {
+            val imported = templateJsonCodec.readTemplatesFromUri(uri)
+            if (mode == BackupImportMode.REPLACE) {
+                skillDao.deleteCustomTemplates()
+                skillDao.upsertAll(imported)
+            } else {
+                val builtInIds = skillDao.getAllOnce().filter { it.isBuiltIn }.map { it.id }.toSet()
+                val normalized = imported.map { tpl ->
+                    if (builtInIds.contains(tpl.id)) {
+                        tpl.copy(id = "custom_${tpl.id}_${UUID.randomUUID().toString().take(4)}")
+                    } else tpl
+                }
+                skillDao.upsertAll(normalized)
+            }
+            imported.size
+        }.onSuccess { count ->
+            addLog(LogLevel.SUCCESS, "Impor Template JSON", "$count template dimuat (${mode.name}).")
+        }.onFailure { err ->
+            addLog(LogLevel.ERROR, "Impor Template Gagal", err.message ?: "Berkas JSON template tidak valid.")
+        }
+    }
+
+    // --- Single-Project Complete ZIP Export / Import ---
+    suspend fun exportSingleProjectZip(uri: Uri, project: ProjectEntity): Result<Int> {
+        return runCatching {
+            val slots = parseProjectSlots(project)
+            val bundle = parseBundle(project.generatedOutputJson)
+            val allPresets = presetDao.getAllOnce()
+            val activePreset = allPresets.firstOrNull { it.id == project.selectedPresetId }
+            val savedSlugs = project.selectedSkillSlugsCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
+            val activeSkills = skillDao.getAllOnce().filter { savedSlugs.contains(it.slashCommand) || savedSlugs.contains(it.id) }
+            projectZipManager.exportSingleProjectZip(uri, project, slots, bundle, activePreset, activeSkills)
+        }.onSuccess { assetCount ->
+            addLog(LogLevel.SUCCESS, "Ekspor Proyek ZIP", "${project.title} diekspor ($assetCount berkas media di assets/).")
+        }.onFailure { err ->
+            addLog(LogLevel.ERROR, "Ekspor Proyek ZIP Gagal", err.message ?: "Gagal mengekspor ZIP proyek.")
+        }
+    }
+
+    suspend fun importSingleProjectZip(uri: Uri): Result<ImportedProjectZipResult> {
+        return runCatching {
+            val imported = projectZipManager.importSingleProjectZip(uri)
+            projectDao.upsert(imported.project)
+            if (imported.importedTemplates.isNotEmpty()) {
+                skillDao.upsertAll(imported.importedTemplates)
+            }
+            imported
+        }.onSuccess { res ->
+            addLog(
+                LogLevel.SUCCESS,
+                "Impor Proyek ZIP Sukses",
+                "${res.project.title} • ${res.assetCount} aset dipulihkan."
+            )
+        }.onFailure { err ->
+            addLog(LogLevel.ERROR, "Impor Proyek ZIP Gagal", err.message ?: "Berkas ZIP proyek tidak valid.")
+        }
     }
 
     suspend fun importAfskilZip(uri: Uri): Result<ZipImportResult> {
@@ -341,7 +594,6 @@ class KruzenRepository(private val context: Context) {
                 projectDao.deleteAll()
                 projectDao.upsertAll(payload.projects)
             } else {
-                // Merge: preserve existing projects by assigning fresh IDs when an ID already exists
                 val existingIds = projectDao.getAllOnce().map { it.id }.toSet()
                 val merged = payload.projects.map { proj ->
                     if (existingIds.contains(proj.id)) {

@@ -5,7 +5,12 @@ import com.example.data.local.StudioPresetEntity
 import com.example.data.model.AspectRatioOption
 import com.example.data.model.GeminiModelInfo
 import com.example.data.model.GeneratedPromptBundle
+import com.example.data.model.MediaType
+import com.example.data.model.PersonTypeOption
+import com.example.data.model.RenderStyleOption
+import com.example.data.model.SlotRole
 import com.example.data.model.TargetDuration
+import com.example.engine.VideoKeyframeExtractor
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
@@ -18,6 +23,21 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
+data class EncodedMediaFrame(
+    val mimeType: String,
+    val base64: String
+)
+
+data class ResolvedReferenceSlot(
+    val slotId: String,
+    val role: SlotRole,
+    val categoryLabel: String,
+    val mediaType: MediaType,
+    val durationMs: Long,
+    val note: String,
+    val frames: List<EncodedMediaFrame>
+)
+
 data class GeminiGenerationRequest(
     val apiKey: String,
     val modelId: String,
@@ -25,12 +45,11 @@ data class GeminiGenerationRequest(
     val productNotes: String,
     val duration: TargetDuration,
     val aspectRatio: AspectRatioOption,
+    val renderStyle: RenderStyleOption,
+    val personType: PersonTypeOption,
     val preset: StudioPresetEntity?,
     val skills: List<SkillEntity>,
-    val productImageMime: String,
-    val productImageBase64: String,
-    val modelImageMime: String?,
-    val modelImageBase64: String?
+    val referenceSlots: List<ResolvedReferenceSlot>
 )
 
 class GeminiApiException(
@@ -43,8 +62,8 @@ class GeminiRestClient {
 
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(150, TimeUnit.SECONDS)
+        .writeTimeout(90, TimeUnit.SECONDS)
         .build()
 
     private val moshi: Moshi = Moshi.Builder()
@@ -215,17 +234,27 @@ class GeminiRestClient {
 
             val partsArray = JSONArray().apply {
                 put(JSONObject().put("text", promptText))
-                put(JSONObject().put("text", "[IMAGE 1: MANDATORY PRODUCT REFERENCE PHOTO]"))
-                put(JSONObject().put("inlineData", JSONObject().apply {
-                    put("mimeType", req.productImageMime)
-                    put("data", req.productImageBase64)
-                }))
-                if (!req.modelImageBase64.isNullOrBlank() && !req.modelImageMime.isNullOrBlank()) {
-                    put(JSONObject().put("text", "[IMAGE 2: MODEL / FACE REFERENCE FOR CHARACTER CONSISTENCY]"))
-                    put(JSONObject().put("inlineData", JSONObject().apply {
-                        put("mimeType", req.modelImageMime)
-                        put("data", req.modelImageBase64)
-                    }))
+                req.referenceSlots.forEachIndexed { idx, slot ->
+                    if (slot.frames.isNotEmpty()) {
+                        val mediaKind = if (slot.mediaType == MediaType.VIDEO) {
+                            "VIDEO REFERENCE KEYFRAMES (${VideoKeyframeExtractor.formatDuration(slot.durationMs)}, ${slot.frames.size} frames)"
+                        } else {
+                            "IMAGE REFERENCE"
+                        }
+                        val noteSuffix = if (slot.note.isNotBlank()) " | Note: ${slot.note}" else ""
+                        put(
+                            JSONObject().put(
+                                "text",
+                                "[SLOT ${idx + 1} - ${slot.role.label.uppercase()} (${slot.categoryLabel}) | $mediaKind$noteSuffix]"
+                            )
+                        )
+                        slot.frames.forEach { frame ->
+                            put(JSONObject().put("inlineData", JSONObject().apply {
+                                put("mimeType", frame.mimeType)
+                                put("data", frame.base64)
+                            }))
+                        }
+                    }
                 }
             }
 
@@ -263,78 +292,114 @@ class GeminiRestClient {
                     ?: throw GeminiApiException(
                         500,
                         "PARSE_ERROR",
-                        "Respons JSON Gemini tidak sesuai skema. Coba ulangi generasi."
+                        "Respons JSON Gemini tidak sesuai skema v3.0. Coba ulangi generasi."
                     )
             }
         }
 
     private fun buildInstructionPrompt(req: GeminiGenerationRequest): String {
-        val presetSection = req.preset?.let {
-            """
-            STUDIO & FUSION PRESET:
-            - Name: ${it.name}
-            - Room Style: ${it.roomStyle}
-            - Lighting Setup: ${it.lightingSetup}
-            - Fusion Algorithm: ${it.fusionAlgorithm}
-            - Directives: ${it.promptDirectives}
-            """.trimIndent()
-        } ?: "STUDIO & FUSION PRESET: Clean modern editorial affiliate studio with natural soft key lighting."
+        val hasModelSlot = req.referenceSlots.any { it.role == SlotRole.MODEL_PERSON && it.frames.isNotEmpty() }
+        val hasStudioSlot = req.referenceSlots.any { it.role == SlotRole.STUDIO_BG && it.frames.isNotEmpty() }
+        val accessorySlots = req.referenceSlots.filter { it.role == SlotRole.ACCESSORY_MOTION && it.frames.isNotEmpty() }
 
-        val skillsSection = if (req.skills.isEmpty()) {
-            "ACTIVE SKILLS: Standard TikTok/Shopee high-converting affiliate creator style."
+        val modelInstruction = if (hasModelSlot) {
+            "SLOT 2 (Model / Person Reference) IS PROVIDED. Maintain strict facial/character identity, hair, and proportions from Slot 2 while styling with Render Style: ${req.renderStyle.title} and casting notes (${req.personType.title})."
         } else {
-            req.skills.joinToString("\n\n") { skill ->
-                "SKILL [${skill.slashCommand} | ${skill.category.uppercase()} - ${skill.name}]:\n${skill.markdownContent}"
+            "NO Model Reference was uploaded in Slot 2. Generate the subject strictly following selected Person Type: ${req.personType.title} — ${req.personType.promptDirective}"
+        }
+
+        val studioInstruction = if (hasStudioSlot) {
+            """
+            SLOT 3 (Studio / Room Reference) IS PROVIDED.
+            CRITICAL REQUIREMENT: Carefully inspect the uploaded Studio/Room reference frames and EXPLICITLY describe its real lighting setup, floor texture/rug, wall color/finish, mirrors, curtains, and furniture details inside masterPromptAllInOne, lookbookPrompts, and every videoScene lightingAtmosphere & promptEn.
+            """.trimIndent()
+        } else {
+            val presetInfo = req.preset?.let {
+                "Room Preset '${it.name}': ${it.roomStyle} | Lighting: ${it.lightingSetup} | Fusion: ${it.fusionAlgorithm} | ${it.promptDirectives}"
+            } ?: "Modern clean aesthetic affiliate studio with soft diffused lighting and accurate floor contact shadows."
+            "NO custom Studio photo/video uploaded in Slot 3. Use selected Studio Preset & Category-A room skills: $presetInfo"
+        }
+
+        val accessoriesInstruction = if (accessorySlots.isEmpty()) {
+            "No extra accessories/motion reference slots uploaded."
+        } else {
+            accessorySlots.joinToString("\n") { slot ->
+                val kind = if (slot.mediaType == MediaType.VIDEO) "Motion/Choreography Video Keyframes" else "Mix-and-Match Accessory Item"
+                "- ${slot.categoryLabel} ($kind): ${slot.note.ifBlank { "Integrate naturally with the primary outfit/product" }}"
             }
         }
 
-        val modelConsistencyInstruction = if (!req.modelImageBase64.isNullOrBlank()) {
-            "IMAGE 2 (Model/Face Reference) IS PROVIDED. Maintain strict Character Consistency (facial structure, hairstyle, skin tone, and expression) in lookbook & video prompts whenever a person appears."
+        val skillsSection = if (req.skills.isEmpty()) {
+            "ACTIVE PRESETS: High-converting TikTok Shop & Shopee Video affiliate creator style."
         } else {
-            "No separate Model Reference photo was provided; follow selected skill rules (e.g. faceless hands-only POV or natural creator framing)."
+            req.skills.joinToString("\n\n") { skill ->
+                buildString {
+                    appendLine("PRESET [${skill.slashCommand} | ${skill.category.uppercase()} - ${skill.name}]:")
+                    appendLine(skill.markdownContent)
+                    if (skill.motionTextGuide.isNotBlank()) {
+                        appendLine("Motion Text / Overlay Guide: ${skill.motionTextGuide}")
+                    }
+                    if (skill.soundDesignGuide.isNotBlank()) {
+                        appendLine("Sound Design / VO / SFX Guide: ${skill.soundDesignGuide}")
+                    }
+                }.trim()
+            }
         }
 
         val segmentGuidance = when (req.duration) {
-            TargetDuration.SEC_15 -> "Provide 5 second-by-second video segments covering 00:00 to 00:15 (e.g., 00:00 - 00:03 [Hook Visual], 00:03 - 00:06 [Detail Tekstur & Bahan], 00:06 - 00:10 [Pemakaian / Demonstrasi], 00:10 - 00:13 [Transisi / Angle Dinamis], 00:13 - 00:15 [Closing & CTA]) aligned for 3 clips @5s."
-            TargetDuration.SEC_20 -> "Provide 6 second-by-second video segments covering 00:00 to 00:20 aligned for 4 clips @5s with zero time gaps."
-            TargetDuration.SEC_30 -> "Provide 8 second-by-second video segments covering 00:00 to 00:30 aligned for 6 clips @5s with zero time gaps."
+            TargetDuration.SEC_15 -> "Provide 5 second-by-second video segments covering 00:00 to 00:15 (00:00-00:03, 00:03-00:06, 00:06-00:09, 00:09-00:12, 00:12-00:15) aligned for 3 clips @5s."
+            TargetDuration.SEC_20 -> "Provide 6 second-by-second video segments covering 00:00 to 00:20 with zero time gaps aligned for 4 clips @5s."
+            TargetDuration.SEC_30 -> "Provide 8 second-by-second video segments covering 00:00 to 00:30 with zero time gaps aligned for 6 clips @5s."
         }
 
         return """
-            You are Kruzen Affiliate Studio (AFSKIL Engine), an expert multimodal AI commercial director and affiliate conversion strategist.
-            Analyze the uploaded product photo carefully (and model photo if provided) and generate a precision JSON production package.
+            You are Kruzen Affiliate Studio v3.0, an elite multimodal commercial AI director, 3D/Hybrid CGI art supervisor, CapCut/Alight Motion editor, and Indonesian affiliate conversion strategist.
+            Analyze all uploaded photo and video-keyframe slots carefully and produce a comprehensive JSON production package.
 
-            PROJECT INFO:
-            - Product / Project Name: ${req.projectName.ifBlank { "Affiliate Hero Product" }}
-            - Product Highlights / Notes: ${req.productNotes.ifBlank { "Highlight authentic texture, visual quality, and everyday value." }}
-            - Target Video Duration: ${req.duration.label} (${req.duration.seconds} seconds total, ${req.duration.clipCount} clips @5s)
+            PROJECT BRIEF:
+            - Project / Primary Product: ${req.projectName.ifBlank { "Affiliate Hero Product" }}
+            - Product Highlights & Notes: ${req.productNotes.ifBlank { "Highlight fabric/material texture, silhouette fit, and promo value." }}
+            - Target Video Duration: ${req.duration.label} (${req.duration.seconds}s total, ${req.duration.clipCount} clips @5s)
             - Target Aspect Ratio: ${req.aspectRatio.ratio} (${req.aspectRatio.platformHint})
-            - Model Consistency: $modelConsistencyInstruction
 
-            $presetSection
+            VISUAL RENDER STYLE (MANDATORY):
+            - Selected Style: ${req.renderStyle.title} (${req.renderStyle.subtitle})
+            - Style Directive: ${req.renderStyle.promptDirective}
 
+            MODEL / CASTING RULE:
+            - $modelInstruction
+
+            STUDIO & ENVIRONMENT RULE:
+            - $studioInstruction
+
+            ACCESSORIES, MIX-AND-MATCH & MOTION VIDEO SLOTS:
+            $accessoriesInstruction
+
+            ACTIVE 48-CATALOG & CUSTOM PRESETS:
             $skillsSection
 
-            STRICT OUTPUT REQUIREMENTS:
-            1. visualAnalysis (in Indonesian, clear & technical):
-               - dominantColors: exact observed color palette & accents on the product.
-               - materialTexture: matte/glossy/glass/fabric/metallic texture details.
-               - packagingShape: exact silhouette, cap/nozzle/stitching, label placement.
-               - originalLighting: lighting direction & reflections observed in Image 1.
-               - consistencyNotes: strict visual anchors to keep product identical across all prompts.
-            2. lookbookPrompts (EXACTLY 3 distinct high-converting variations):
-               - promptEn MUST be ultra-detailed English ready to paste into Whisk / Imagen / Midjourney, explicitly incorporating lens (e.g., 50mm f/2.0, 85mm macro), studio preset backdrop, lighting, fusion grounding, and "--ar ${req.aspectRatio.ratio}" / aspect ratio ${req.aspectRatio.ratio}.
-            3. videoScenes (second-by-second breakdown for Google Flow / Veo / Kling):
+            STRICT JSON OUTPUT REQUIREMENTS:
+            1. masterPromptAllInOne (English, single complete production mega-prompt ready to copy-paste):
+               - Combine Render Style, Model/Person casting, detailed Studio/Room lighting & furniture, exact Primary Product + Accessories styling, full choreography sequence, camera & speed-ramping, and negative-space framing for behind-subject text overlays, ending with Aspect Ratio ${req.aspectRatio.ratio}.
+            2. visualAnalysis (Indonesian):
+               - Exact colors, fabric/material texture, garment cut/packaging shape, original lighting, and visual consistency anchors.
+            3. lookbookPrompts (EXACTLY 3 distinct English prompts for Whisk / Imagen / Midjourney):
+               - Must faithfully apply Render Style (${req.renderStyle.title}), Person/Model, Studio lighting/room details, and "--ar ${req.aspectRatio.ratio}".
+            4. videoScenes (Second-by-second breakdown for Google Flow / Veo / Kling):
                - $segmentGuidance
-               - subjectAction (Indonesian): specific hand/model movement interacting with the product.
-               - cameraMovement (Indonesian + technical term): e.g. Slow macro push-in, Smooth 30-degree orbit, Handheld natural shake, Speed-ramp whip-pan.
-               - lightingAtmosphere (Indonesian): strictly following the selected Studio/Lighting preset.
-               - promptEn (English): complete ready-to-paste AI video generator prompt per time segment including aspect ratio ${req.aspectRatio.ratio}, camera motion, subject action, lighting, and product fidelity.
-            4. voiceOverAndCopy (Indonesian persuasive affiliate creator tone):
-               - onScreenHooks: EXACTLY 3 punchy on-screen hook text options for the first 3 seconds.
-               - voiceOverSegments: synchronized 1-to-1 with every timeRange in videoScenes, including intonationCue (e.g., "[Antusias, cepat]", "[Pelan & meyakinkan, jeda 0.5 dtk]") and natural spoken scriptId.
-               - affiliateCaption: high-converting TikTok Shop / Shopee Video caption.
-               - hashtags: 6-10 relevant hashtags starting with #.
+               - English `promptEn` MUST specify Render Style, model action, accessories, studio room details, camera move, lighting, and ${req.aspectRatio.ratio}.
+            5. editingBlueprint (Indonesian post-production guide for CapCut / Alight Motion):
+               - maskingGuide: exact step-by-step cutout/overlay layering guide (especially for text-behind-subject if active, or callout HUDs).
+               - fontRecommendation: specific bold display + clean subtitle font pairing & color hex/style.
+               - introOutroAnimation: exact keyframe/in-out transition & speed-ramp timing.
+               - calloutPlacements: exact screen zones & timing for spec callouts / promo badges / yellow-cart CTA.
+               - editorTips: practical mobile editor workflow tips.
+            6. voiceOverAndCopy (Indonesian):
+               - onScreenHooks: EXACTLY 3 punchy 3-second scroll-stopper hooks.
+               - voiceOverSegments: synchronized 1-to-1 with every `timeRange` in `videoScenes`, with intonation cues. (If `/silent-asmr` is active, write `[Silent ASMR - Fokus visual & teks layar]` cues).
+               - sfxTimeline: synchronized second-by-second SFX cues (whoosh, pop, shimmer, fabric rustle, beat drop, cash/ding).
+               - bgmRecommendation: concrete genre, BPM range, and dB ducking level under VO.
+               - affiliateCaption & 6-10 hashtags starting with #.
         """.trimIndent()
     }
 
@@ -350,10 +415,10 @@ class GeminiRestClient {
         val visualAnalysisSchema = objOf(
             mapOf(
                 "dominantColors" to strProp("Observed dominant colors and brand accents"),
-                "materialTexture" to strProp("Surface material and tactile texture"),
-                "packagingShape" to strProp("Packaging form factor, label and silhouette"),
-                "originalLighting" to strProp("Observed lighting and shadows in product photo"),
-                "consistencyNotes" to strProp("Visual anchor rules for consistency")
+                "materialTexture" to strProp("Surface material, fabric weave, and tactile texture"),
+                "packagingShape" to strProp("Garment cut/packaging form factor, label and silhouette"),
+                "originalLighting" to strProp("Observed lighting and shadows in reference media"),
+                "consistencyNotes" to strProp("Visual anchor rules for consistency across clips")
             ),
             listOf("dominantColors", "materialTexture", "packagingShape", "originalLighting", "consistencyNotes")
         )
@@ -372,12 +437,23 @@ class GeminiRestClient {
             mapOf(
                 "timeRange" to strProp("Second-by-second timestamp e.g. 00:00 - 00:03"),
                 "segmentLabel" to strProp("Segment role e.g. Hook Visual"),
-                "subjectAction" to strProp("Detailed hand/model action with product"),
-                "cameraMovement" to strProp("Specific camera movement"),
-                "lightingAtmosphere" to strProp("Lighting & mood following preset"),
+                "subjectAction" to strProp("Detailed hand/model action with product & accessories"),
+                "cameraMovement" to strProp("Specific camera movement & speed ramp"),
+                "lightingAtmosphere" to strProp("Lighting & room atmosphere"),
                 "promptEn" to strProp("Ready-to-paste English AI video prompt for Veo/Kling/Flow")
             ),
             listOf("timeRange", "segmentLabel", "subjectAction", "cameraMovement", "lightingAtmosphere", "promptEn")
+        )
+
+        val editingBlueprintSchema = objOf(
+            mapOf(
+                "maskingGuide" to strProp("CapCut / Alight Motion cutout & depth-masking guide for text behind subject"),
+                "fontRecommendation" to strProp("Font pairing and color styling recommendation"),
+                "introOutroAnimation" to strProp("Intro, kinetic transition, and end-card CTA animations"),
+                "calloutPlacements" to strProp("Spec callout lines and promo badge placement zones"),
+                "editorTips" to strProp("Practical mobile editing checklist")
+            ),
+            listOf("maskingGuide", "fontRecommendation", "introOutroAnimation", "calloutPlacements", "editorTips")
         )
 
         val voLineSchema = objOf(
@@ -389,24 +465,37 @@ class GeminiRestClient {
             listOf("timeRange", "intonationCue", "scriptId")
         )
 
+        val sfxLineSchema = objOf(
+            mapOf(
+                "timeRange" to strProp("Timestamp e.g. 00:03"),
+                "sfxName" to strProp("SFX name e.g. Crisp Whoosh, Bubble Pop, Fabric Rustle"),
+                "placementNote" to strProp("Action/transition trigger note")
+            ),
+            listOf("timeRange", "sfxName", "placementNote")
+        )
+
         val voAndCopySchema = objOf(
             mapOf(
                 "onScreenHooks" to arrOf(strProp("3-second on-screen text hook")),
                 "voiceOverSegments" to arrOf(voLineSchema),
+                "sfxTimeline" to arrOf(sfxLineSchema),
+                "bgmRecommendation" to strProp("Recommended BGM genre, BPM, and mixing dB level"),
                 "affiliateCaption" to strProp("Persuasive TikTok/Shopee caption"),
                 "hashtags" to arrOf(strProp("Hashtag"))
             ),
-            listOf("onScreenHooks", "voiceOverSegments", "affiliateCaption", "hashtags")
+            listOf("onScreenHooks", "voiceOverSegments", "sfxTimeline", "bgmRecommendation", "affiliateCaption", "hashtags")
         )
 
         return objOf(
             mapOf(
+                "masterPromptAllInOne" to strProp("All-in-One integrated English master prompt combining render style, model, studio, product, accessories, motion, camera, and text composition"),
                 "visualAnalysis" to visualAnalysisSchema,
                 "lookbookPrompts" to arrOf(lookbookItemSchema),
                 "videoScenes" to arrOf(videoSceneSchema),
+                "editingBlueprint" to editingBlueprintSchema,
                 "voiceOverAndCopy" to voAndCopySchema
             ),
-            listOf("visualAnalysis", "lookbookPrompts", "videoScenes", "voiceOverAndCopy")
+            listOf("masterPromptAllInOne", "visualAnalysis", "lookbookPrompts", "videoScenes", "editingBlueprint", "voiceOverAndCopy")
         )
     }
 

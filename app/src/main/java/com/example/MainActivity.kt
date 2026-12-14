@@ -99,7 +99,7 @@ private data class NavTabSpec(
 private val NAV_ITEMS = listOf(
     NavTabSpec(MainTab.STUDIO, "Studio", Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_studio"),
     NavTabSpec(MainTab.PROJECTS, "Proyek", Icons.Filled.FolderCopy, Icons.Outlined.FolderCopy, "nav_projects"),
-    NavTabSpec(MainTab.ZIP_LIBRARY, "Pustaka ZIP", Icons.Filled.FolderZip, Icons.Outlined.FolderZip, "nav_zip_library"),
+    NavTabSpec(MainTab.ZIP_LIBRARY, "Preset & ZIP", Icons.Filled.FolderZip, Icons.Outlined.FolderZip, "nav_zip_library"),
     NavTabSpec(MainTab.SETTINGS, "Pengaturan", Icons.Filled.Settings, Icons.Outlined.Settings, "nav_settings")
 )
 
@@ -248,18 +248,24 @@ fun KruzenAffiliateApp(
                             skills = skills,
                             onProjectNameChange = viewModel::updateProjectName,
                             onProductNotesChange = viewModel::updateProductNotes,
-                            onProductPhotoPicked = viewModel::onProductPhotoPicked,
-                            onClearProductPhoto = viewModel::clearProductPhoto,
-                            onModelPhotoPicked = viewModel::onModelPhotoPicked,
-                            onClearModelPhoto = viewModel::clearModelPhoto,
+                            onSlotMediaPicked = viewModel::onSlotMediaPicked,
+                            onClearOrRemoveSlot = viewModel::removeReferenceSlot,
+                            onUpdateSlotNote = viewModel::updateSlotNote,
+                            onUpdateSlotCategory = viewModel::updateSlotCategory,
+                            onAddExtraSlot = { viewModel.addAccessoryOrMotionSlot() },
+                            onSelectRenderStyle = viewModel::selectRenderStyle,
+                            onSelectPersonType = viewModel::selectPersonType,
                             onSelectDuration = viewModel::selectDuration,
                             onSelectAspectRatio = viewModel::selectAspectRatio,
                             onSelectPreset = viewModel::selectPreset,
+                            onSelectCategoryFilter = viewModel::selectCategoryFilter,
                             onToggleSkill = viewModel::toggleSkill,
                             onSkillFilterChange = viewModel::updateSkillFilterQuery,
+                            onSaveStudioAsTemplate = viewModel::saveCurrentStudioAsTemplate,
                             onGenerateClick = viewModel::generateAndSavePrompt,
                             onNewProjectClick = viewModel::resetStudioForNewProject,
                             onSelectOutputTab = viewModel::selectOutputTab,
+                            onExportActiveProjectZip = viewModel::exportActiveStudioProjectZip,
                             onNavigateToSettings = { viewModel.selectTab(MainTab.SETTINGS) },
                             onNavigateToZipLibrary = { viewModel.selectTab(MainTab.ZIP_LIBRARY) },
                             onCopied = viewModel::notifyCopied
@@ -276,6 +282,8 @@ fun KruzenAffiliateApp(
                             onLoadMore = viewModel::loadMoreProjects,
                             onOpenInStudio = viewModel::openProjectInStudio,
                             onDuplicateProject = viewModel::duplicateProject,
+                            onExportProjectZip = viewModel::exportSingleProjectZip,
+                            onImportProjectZip = viewModel::importSingleProjectZip,
                             onTogglePin = viewModel::togglePinProject,
                             onDeleteProject = viewModel::deleteProject,
                             onGoToStudio = { viewModel.selectTab(MainTab.STUDIO) }
@@ -287,7 +295,11 @@ fun KruzenAffiliateApp(
                             presets = presets,
                             skills = skills,
                             onImportZipUri = viewModel::importAfskilZip,
-                            onResetDefaults = viewModel::resetPluginsToDefault
+                            onResetDefaults = viewModel::resetPluginsToDefault,
+                            onExportTemplatesJsonUri = viewModel::exportTemplatesJson,
+                            onImportTemplatesJsonUri = viewModel::importTemplatesJson,
+                            onSaveCustomTemplate = viewModel::saveCustomTemplate,
+                            onDeleteCustomTemplate = viewModel::deleteCustomTemplate
                         )
 
                         MainTab.SETTINGS -> SettingsScreen(
@@ -302,6 +314,8 @@ fun KruzenAffiliateApp(
                             onExportJsonUri = viewModel::exportBackupJson,
                             onExportZipUri = viewModel::exportBackupZip,
                             onImportBackupUri = viewModel::importBackup,
+                            onExportTemplatesJsonUri = viewModel::exportTemplatesJson,
+                            onImportTemplatesJsonUri = viewModel::importTemplatesJson,
                             onClearLogs = viewModel::clearLogs
                         )
                     }

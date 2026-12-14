@@ -1,10 +1,9 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,28 +20,30 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,12 +57,14 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.AppSettingsState
 import com.example.data.local.SkillEntity
 import com.example.data.local.StudioPresetEntity
+import com.example.data.model.PresetCategory
+import com.example.engine.BackupImportMode
 import com.example.ui.DiagnosticsUiState
+import com.example.ui.components.PresetCategoryFilterRow
+import com.example.ui.components.PresetGridCatalogSection
 import com.example.ui.components.SectionHeader
-import com.example.ui.components.SelectablePill
 import com.example.ui.components.TagBadge
 import com.example.ui.components.TonalCard
-import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.KruzenError
 import com.example.ui.theme.KruzenErrorContainer
 import com.example.ui.theme.KruzenHairline
@@ -75,84 +78,147 @@ import com.example.ui.theme.KruzenOnLavenderContainer
 import com.example.ui.theme.KruzenSurfaceElevated
 import com.example.ui.theme.KruzenTextPrimary
 import com.example.ui.theme.KruzenTextSecondary
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ZipLibraryScreen(
     settings: AppSettingsState,
     diagnostics: DiagnosticsUiState,
     presets: List<StudioPresetEntity>,
     skills: List<SkillEntity>,
-    onImportZipUri: (android.net.Uri) -> Unit,
-    onResetDefaults: () -> Unit
+    onImportZipUri: (Uri) -> Unit,
+    onResetDefaults: () -> Unit,
+    onExportTemplatesJsonUri: (Uri, Boolean) -> Unit,
+    onImportTemplatesJsonUri: (Uri, BackupImportMode) -> Unit,
+    onSaveCustomTemplate: (
+        existingId: String?,
+        name: String,
+        slashCommand: String,
+        category: PresetCategory,
+        summary: String,
+        renderStyleHint: String,
+        personTypeHint: String,
+        promptInstructions: String,
+        motionTextGuide: String,
+        soundDesignGuide: String
+    ) -> Unit,
+    onDeleteCustomTemplate: (String) -> Unit
 ) {
-    var selectedCategory by remember { mutableStateOf("Semua") }
+    var selectedCategory by remember { mutableStateOf<PresetCategory?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
     var inspectedSkill by remember { mutableStateOf<SkillEntity?>(null) }
+    var editorTargetSkill by remember { mutableStateOf<SkillEntity?>(null) }
+    var showEditorSheet by remember { mutableStateOf(false) }
+    var exportIncludeBuiltIn by remember { mutableStateOf(true) }
+    var pendingImportJsonUri by remember { mutableStateOf<Uri?>(null) }
+
+    val stamp = remember { SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date()) }
 
     val zipPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri -> uri?.let(onImportZipUri) }
 
-    val categories = remember(skills) {
-        listOf("Semua") + skills.map { it.category }.distinct().sorted()
+    val exportTemplateLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            onExportTemplatesJsonUri(uri, exportIncludeBuiltIn)
+        }
     }
-    val filteredSkills = remember(skills, selectedCategory) {
-        if (selectedCategory == "Semua") skills
-        else skills.filter { it.category == selectedCategory }
+
+    val importTemplateLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            pendingImportJsonUri = uri
+        }
+    }
+
+    val filteredSkills = remember(skills, selectedCategory, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        skills.filter { skill ->
+            val catOk = selectedCategory == null || PresetCategory.fromFolderOrCode(skill.category) == selectedCategory
+            val queryOk = q.isBlank() ||
+                skill.name.lowercase().contains(q) ||
+                skill.slashCommand.lowercase().contains(q) ||
+                skill.summary.lowercase().contains(q)
+            catOk && queryOk
+        }
+    }
+
+    if (pendingImportJsonUri != null) {
+        val targetUri = pendingImportJsonUri!!
+        AlertDialog(
+            onDismissRequest = { pendingImportJsonUri = null },
+            containerColor = KruzenSurfaceElevated,
+            title = { Text("Impor Template (.json)") },
+            text = {
+                Text("Pilih Gabung untuk menambahkan template dari JSON tanpa menghapus template kustom yang sudah ada, atau Timpa untuk mengganti template kustom lama.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onImportTemplatesJsonUri(targetUri, BackupImportMode.MERGE)
+                        pendingImportJsonUri = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = KruzenLavender,
+                        contentColor = KruzenOnLavender
+                    )
+                ) {
+                    Text("Gabung (Merge)")
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { pendingImportJsonUri = null }) {
+                        Text("Batal")
+                    }
+                    TextButton(
+                        onClick = {
+                            onImportTemplatesJsonUri(targetUri, BackupImportMode.REPLACE)
+                            pendingImportJsonUri = null
+                        }
+                    ) {
+                        Text("Timpa Kustom", color = KruzenError)
+                    }
+                }
+            }
+        )
     }
 
     if (inspectedSkill != null) {
-        val skill = inspectedSkill!!
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { inspectedSkill = null },
-            sheetState = sheetState,
-            containerColor = KruzenSurfaceElevated
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TagBadge(
-                        text = skill.slashCommand,
-                        containerColor = KruzenLavenderContainer,
-                        textColor = KruzenOnLavenderContainer,
-                        isMono = true
-                    )
-                    TagBadge(text = skill.category.uppercase())
-                    TagBadge(
-                        text = if (skill.isBuiltIn) "Bawaan" else "ZIP Impor",
-                        containerColor = KruzenMintContainer,
-                        textColor = KruzenMint
-                    )
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = skill.name,
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = KruzenTextPrimary
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = skill.summary,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = KruzenTextSecondary
-                )
-                Spacer(modifier = Modifier.height(14.dp))
-                TonalCard(contentPadding = PaddingValues(14.dp)) {
-                    Text(
-                        text = skill.markdownContent,
-                        fontFamily = JetBrainsMono,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = KruzenTextPrimary
-                    )
-                }
+        PresetInspectBottomSheet(
+            skill = inspectedSkill!!,
+            onDismiss = { inspectedSkill = null },
+            onEditCustom = { target ->
+                inspectedSkill = null
+                editorTargetSkill = target
+                showEditorSheet = true
+            },
+            onDeleteCustom = { id ->
+                inspectedSkill = null
+                onDeleteCustomTemplate(id)
             }
-        }
+        )
+    }
+
+    if (showEditorSheet) {
+        TemplateEditorBottomSheet(
+            editingSkill = editorTargetSkill,
+            onDismiss = {
+                showEditorSheet = false
+                editorTargetSkill = null
+            },
+            onSave = { id, name, slash, cat, summary, renderHint, personHint, instructions, motionGuide, soundGuide ->
+                onSaveCustomTemplate(id, name, slash, cat, summary, renderHint, personHint, instructions, motionGuide, soundGuide)
+                showEditorSheet = false
+                editorTargetSkill = null
+            }
+        )
     }
 
     Box(
@@ -162,45 +228,181 @@ fun ZipLibraryScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 720.dp),
+                .widthIn(max = 760.dp),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // ZIP Importer Card
+            // 1. Custom Template Editor + JSON Export / Import
             item {
+                val customCount = skills.count { it.isCustomTemplate }
                 TonalCard {
                     SectionHeader(
-                        title = "Pustaka Plugin ZIP",
-                        subtitle = "Ekstrak AFSKIL-main.zip lokal tanpa server luar",
-                        icon = Icons.Filled.FolderZip
+                        title = "Template Bawaan & Kustom (.JSON)",
+                        subtitle = "${skills.size} total (${customCount} template kustom)",
+                        icon = Icons.Filled.GridView,
+                        trailing = {
+                            Button(
+                                onClick = {
+                                    editorTargetSkill = null
+                                    showEditorSheet = true
+                                },
+                                modifier = Modifier.testTag("create_custom_template_button"),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = KruzenLavender,
+                                    contentColor = KruzenOnLavender
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Buat", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "Memindai otomatis fusion/presets/database.json serta seluruh SKILL.md di folder studio/, camera/, lighting/, pose/, action/, faceless/, faceswap/, jj/, silent/, voice/, hook/, copy/, outfit/, product/, speed/, dan transition/.",
+                        text = "Anda bisa mengekspor seluruh 48+ template bawaan maupun template kustom ke berkas .json untuk dibagikan atau diimpor kembali.",
                         style = MaterialTheme.typography.bodySmall,
                         color = KruzenTextSecondary
                     )
                     Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                exportIncludeBuiltIn = true
+                                exportTemplateLauncher.launch("kruzen_all_templates_$stamp.json")
+                            },
+                            enabled = !diagnostics.isBackupBusy,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .testTag("export_all_templates_json_button"),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, KruzenHairline)
+                        ) {
+                            Icon(imageVector = Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("Ekspor Semua", style = MaterialTheme.typography.labelMedium)
+                        }
 
+                        OutlinedButton(
+                            onClick = {
+                                exportIncludeBuiltIn = false
+                                exportTemplateLauncher.launch("kruzen_custom_templates_$stamp.json")
+                            },
+                            enabled = !diagnostics.isBackupBusy && customCount > 0,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .testTag("export_custom_templates_json_button"),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, KruzenHairline)
+                        ) {
+                            Icon(imageVector = Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("Ekspor Kustom", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            importTemplateLauncher.launch(arrayOf("application/json", "*/*"))
+                        },
+                        enabled = !diagnostics.isBackupBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                            .testTag("import_templates_json_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, KruzenLavender.copy(alpha = 0.45f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.UploadFile,
+                            contentDescription = null,
+                            tint = KruzenLavender,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Impor Template (.json)", color = KruzenLavender, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            // 2. Katalog 48+ Preset Berkotak (Grid View A-F)
+            item {
+                TonalCard {
+                    SectionHeader(
+                        title = "Katalog Preset & Template",
+                        subtitle = "Ketuk kotak untuk lihat detail, edit, atau hapus template kustom",
+                        icon = Icons.Filled.AutoAwesome
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Cari preset / template…") },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Cari") },
+                        trailingIcon = {
+                            if (searchQuery.isNotBlank()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Bersihkan")
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = kruzenTextFieldColors()
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    PresetCategoryFilterRow(
+                        selectedCategory = selectedCategory,
+                        totalCount = skills.size,
+                        onSelectCategory = { selectedCategory = it }
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    PresetGridCatalogSection(
+                        skills = filteredSkills,
+                        selectedIds = emptySet(),
+                        onCardClick = { inspectedSkill = it }
+                    )
+                }
+            }
+
+            // 3. ZIP Plugin AFSKIL-main.zip Importer
+            item {
+                TonalCard {
+                    SectionHeader(
+                        title = "Pustaka Plugin ZIP (AFSKIL)",
+                        subtitle = "Ekstrak paket AFSKIL-main.zip lokal",
+                        icon = Icons.Filled.FolderZip
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         TagBadge(
-                            text = "${presets.size} Preset Studio",
+                            text = "${presets.size} Studio Rooms",
                             containerColor = KruzenLavenderContainer,
                             textColor = KruzenOnLavenderContainer
                         )
                         TagBadge(
-                            text = "${skills.size} Skill Modules",
+                            text = "${skills.size} Presets",
                             containerColor = KruzenMintContainer,
                             textColor = KruzenMint
                         )
                         if (settings.lastImportedZipName.isNotBlank()) {
-                            TagBadge(
-                                text = settings.lastImportedZipName,
-                                isMono = true
-                            )
+                            TagBadge(text = settings.lastImportedZipName, isMono = true)
                         }
                     }
 
@@ -228,7 +430,7 @@ fun ZipLibraryScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -259,16 +461,9 @@ fun ZipLibraryScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("Mengekstrak…")
                             } else {
-                                Icon(
-                                    imageVector = Icons.Filled.UploadFile,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                Icon(imageVector = Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Impor .ZIP",
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                                Text("Impor AFSKIL .ZIP", fontWeight = FontWeight.SemiBold)
                             }
                         }
 
@@ -280,126 +475,11 @@ fun ZipLibraryScreen(
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, KruzenHairline)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.RestartAlt,
-                                contentDescription = "Reset bawaan",
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Icon(imageVector = Icons.Filled.RestartAlt, contentDescription = "Reset bawaan", modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Bawaan")
                         }
                     }
-                }
-            }
-
-            // Studio Presets List (database.json)
-            item {
-                TonalCard {
-                    SectionHeader(
-                        title = "Preset Ruangan & Fusion (database.json)",
-                        subtitle = "Otomatis tersedia di dropdown Studio",
-                        icon = Icons.Filled.AutoAwesome
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        presets.forEach { preset ->
-                            TonalCard(
-                                containerColor = KruzenSurfaceElevated,
-                                contentPadding = PaddingValues(12.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = preset.name,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = KruzenLavender
-                                    )
-                                    TagBadge(
-                                        text = if (preset.isBuiltIn) "Built-in" else "ZIP",
-                                        containerColor = if (preset.isBuiltIn) KruzenLavenderContainer else KruzenMintContainer,
-                                        textColor = if (preset.isBuiltIn) KruzenOnLavenderContainer else KruzenMint
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "${preset.roomStyle} • ${preset.lightingSetup}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = KruzenTextSecondary
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Category Filter for SKILL.md
-            item {
-                TonalCard {
-                    SectionHeader(
-                        title = "Modul SKILL.md Terekstrak",
-                        subtitle = "Ketuk kartu untuk melihat isi aturan SKILL.md",
-                        icon = Icons.Filled.Code
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        categories.forEach { cat ->
-                            SelectablePill(
-                                label = cat,
-                                selected = selectedCategory == cat,
-                                onClick = { selectedCategory = cat }
-                            )
-                        }
-                    }
-                }
-            }
-
-            items(items = filteredSkills, key = { it.id }) { skill ->
-                TonalCard(
-                    modifier = Modifier.clickable { inspectedSkill = skill },
-                    contentPadding = PaddingValues(14.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            TagBadge(
-                                text = skill.slashCommand,
-                                containerColor = KruzenLavenderContainer,
-                                textColor = KruzenOnLavenderContainer,
-                                isMono = true
-                            )
-                            Text(
-                                text = skill.name,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = KruzenTextPrimary
-                            )
-                        }
-                        TagBadge(
-                            text = if (skill.isBuiltIn) "Built-in" else "ZIP",
-                            containerColor = KruzenSurfaceElevated,
-                            textColor = KruzenMint
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = skill.summary,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = KruzenTextSecondary
-                    )
                 }
             }
 

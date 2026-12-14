@@ -11,6 +11,12 @@ import com.example.data.local.StudioPresetEntity
 import com.example.data.model.ApiLogEntry
 import com.example.data.model.AspectRatioOption
 import com.example.data.model.GeneratedPromptBundle
+import com.example.data.model.MediaType
+import com.example.data.model.PersonTypeOption
+import com.example.data.model.PresetCategory
+import com.example.data.model.ReferenceSlotItem
+import com.example.data.model.RenderStyleOption
+import com.example.data.model.SlotRole
 import com.example.data.model.TargetDuration
 import com.example.data.repository.KruzenRepository
 import com.example.engine.BackupImportMode
@@ -27,6 +33,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 enum class MainTab {
     STUDIO,
@@ -35,20 +42,37 @@ enum class MainTab {
     SETTINGS
 }
 
+fun defaultReferenceSlots(): List<ReferenceSlotItem> = listOf(
+    ReferenceSlotItem(
+        slotId = "slot_1",
+        role = SlotRole.PRIMARY_PRODUCT,
+        categoryLabel = "Produk Utama"
+    ),
+    ReferenceSlotItem(
+        slotId = "slot_2",
+        role = SlotRole.MODEL_PERSON,
+        categoryLabel = "Model / Orang"
+    ),
+    ReferenceSlotItem(
+        slotId = "slot_3",
+        role = SlotRole.STUDIO_BG,
+        categoryLabel = "Studio / Latar"
+    )
+)
+
 data class StudioUiState(
     val editingProjectId: String? = null,
     val projectName: String = "",
     val productNotes: String = "",
-    val productImagePath: String? = null,
-    val productImageMeta: String = "",
-    val modelImagePath: String? = null,
-    val modelImageMeta: String = "",
-    val isCompressingProduct: Boolean = false,
-    val isCompressingModel: Boolean = false,
+    val referenceSlots: List<ReferenceSlotItem> = defaultReferenceSlots(),
+    val processingSlotIds: Set<String> = emptySet(),
+    val selectedRenderStyle: RenderStyleOption = RenderStyleOption.REALISTIC_HUMAN,
+    val selectedPersonType: PersonTypeOption = PersonTypeOption.INDO_CASUAL_GIRL,
     val selectedDuration: TargetDuration = TargetDuration.SEC_15,
     val selectedAspectRatio: AspectRatioOption = AspectRatioOption.RATIO_9_16,
     val selectedPresetId: String = "",
     val selectedSkillIds: Set<String> = emptySet(),
+    val selectedCategoryFilter: PresetCategory? = null,
     val skillFilterQuery: String = "",
     val isGenerating: Boolean = false,
     val generationError: String? = null,
@@ -159,6 +183,18 @@ class KruzenViewModel(application: Application) : AndroidViewModel(application) 
         _studioState.update { it.copy(skillFilterQuery = value) }
     }
 
+    fun selectCategoryFilter(category: PresetCategory?) {
+        _studioState.update { it.copy(selectedCategoryFilter = category) }
+    }
+
+    fun selectRenderStyle(style: RenderStyleOption) {
+        _studioState.update { it.copy(selectedRenderStyle = style) }
+    }
+
+    fun selectPersonType(person: PersonTypeOption) {
+        _studioState.update { it.copy(selectedPersonType = person) }
+    }
+
     fun selectDuration(duration: TargetDuration) {
         _studioState.update { it.copy(selectedDuration = duration) }
     }
@@ -191,62 +227,108 @@ class KruzenViewModel(application: Application) : AndroidViewModel(application) 
         _studioState.value = StudioUiState(selectedPresetId = defaultPreset)
     }
 
-    fun onProductPhotoPicked(uri: Uri) {
-        viewModelScope.launch {
-            _studioState.update { it.copy(isCompressingProduct = true, generationError = null) }
-            runCatching {
-                repository.compressPickedImage(uri)
-            }.onSuccess { res ->
-                val kb = (res.sizeBytes / 1024).coerceAtLeast(1)
-                _studioState.update {
-                    it.copy(
-                        isCompressingProduct = false,
-                        productImagePath = res.filePath,
-                        productImageMeta = "${res.width}×${res.height}px • ${kb} KB WebP"
-                    )
-                }
-            }.onFailure { err ->
-                _studioState.update { it.copy(isCompressingProduct = false) }
-                emitSnackbar(err.message ?: "Gagal memproses foto produk.")
+    // --- Dynamic Multi-Slot Multimodal References ---
+    fun addAccessoryOrMotionSlot(categoryLabel: String = "Aksesoris / Mix & Match") {
+        _studioState.update { state ->
+            val nextNum = state.referenceSlots.size + 1
+            val newSlot = ReferenceSlotItem(
+                slotId = "slot_extra_${UUID.randomUUID().toString().take(6)}",
+                role = SlotRole.ACCESSORY_MOTION,
+                categoryLabel = "$categoryLabel #$nextNum"
+            )
+            state.copy(referenceSlots = state.referenceSlots + newSlot)
+        }
+    }
+
+    fun removeReferenceSlot(slotId: String) {
+        _studioState.update { state ->
+            val target = state.referenceSlots.firstOrNull { it.slotId == slotId } ?: return@update state
+            if (target.role == SlotRole.ACCESSORY_MOTION) {
+                state.copy(referenceSlots = state.referenceSlots.filterNot { it.slotId == slotId })
+            } else {
+                clearSlotInternal(state, slotId)
             }
         }
     }
 
-    fun clearProductPhoto() {
-        _studioState.update { it.copy(productImagePath = null, productImageMeta = "") }
+    fun clearSlotMedia(slotId: String) {
+        _studioState.update { state -> clearSlotInternal(state, slotId) }
     }
 
-    fun onModelPhotoPicked(uri: Uri) {
-        viewModelScope.launch {
-            _studioState.update { it.copy(isCompressingModel = true) }
-            runCatching {
-                repository.compressPickedImage(uri)
-            }.onSuccess { res ->
-                val kb = (res.sizeBytes / 1024).coerceAtLeast(1)
-                _studioState.update {
-                    it.copy(
-                        isCompressingModel = false,
-                        modelImagePath = res.filePath,
-                        modelImageMeta = "${res.width}×${res.height}px • ${kb} KB WebP"
+    private fun clearSlotInternal(state: StudioUiState, slotId: String): StudioUiState {
+        return state.copy(
+            referenceSlots = state.referenceSlots.map { slot ->
+                if (slot.slotId == slotId) {
+                    slot.copy(
+                        mediaType = MediaType.IMAGE,
+                        localMediaPath = "",
+                        thumbnailPath = "",
+                        keyframePaths = emptyList(),
+                        durationMs = 0L,
+                        metaText = ""
                     )
-                }
-            }.onFailure { err ->
-                _studioState.update { it.copy(isCompressingModel = false) }
-                emitSnackbar(err.message ?: "Gagal memproses foto model.")
+                } else slot
             }
+        )
+    }
+
+    fun updateSlotNote(slotId: String, note: String) {
+        _studioState.update { state ->
+            state.copy(
+                referenceSlots = state.referenceSlots.map {
+                    if (it.slotId == slotId) it.copy(note = note) else it
+                }
+            )
         }
     }
 
-    fun clearModelPhoto() {
-        _studioState.update { it.copy(modelImagePath = null, modelImageMeta = "") }
+    fun updateSlotCategory(slotId: String, categoryLabel: String) {
+        _studioState.update { state ->
+            state.copy(
+                referenceSlots = state.referenceSlots.map {
+                    if (it.slotId == slotId) it.copy(categoryLabel = categoryLabel) else it
+                }
+            )
+        }
+    }
+
+    fun onSlotMediaPicked(slotId: String, uri: Uri) {
+        val currentSlot = _studioState.value.referenceSlots.firstOrNull { it.slotId == slotId } ?: return
+        viewModelScope.launch {
+            _studioState.update {
+                it.copy(
+                    processingSlotIds = it.processingSlotIds + slotId,
+                    generationError = null
+                )
+            }
+            runCatching {
+                repository.processSlotMedia(uri, currentSlot)
+            }.onSuccess { updatedSlot ->
+                _studioState.update { state ->
+                    state.copy(
+                        processingSlotIds = state.processingSlotIds - slotId,
+                        referenceSlots = state.referenceSlots.map {
+                            if (it.slotId == slotId) updatedSlot else it
+                        }
+                    )
+                }
+                val kind = if (updatedSlot.mediaType == MediaType.VIDEO) "Video & keyframe" else "Foto terkompresi"
+                emitSnackbar("$kind dimuat ke ${updatedSlot.categoryLabel}.")
+            }.onFailure { err ->
+                _studioState.update { it.copy(processingSlotIds = it.processingSlotIds - slotId) }
+                emitSnackbar(err.message ?: "Gagal memproses media slot.")
+            }
+        }
     }
 
     fun generateAndSavePrompt() {
         val current = _studioState.value
         if (current.isGenerating) return
-        val productPath = current.productImagePath
-        if (productPath.isNullOrBlank()) {
-            _studioState.update { it.copy(generationError = "Slot 1 Foto Produk wajib diisi sebelum meracik prompt.") }
+        val slot1 = current.referenceSlots.firstOrNull { it.role == SlotRole.PRIMARY_PRODUCT }
+        if (slot1 == null || (slot1.localMediaPath.isBlank() && slot1.thumbnailPath.isBlank())) {
+            _studioState.update {
+                it.copy(generationError = "Slot 1 (Produk Utama) wajib diisi foto atau video sebelum meracik prompt.")
+            }
             return
         }
         val key = settingsState.value.apiKey.trim()
@@ -267,10 +349,11 @@ class KruzenViewModel(application: Application) : AndroidViewModel(application) 
                 editingProjectId = current.editingProjectId,
                 projectName = current.projectName,
                 productNotes = current.productNotes,
-                productImagePath = productPath,
-                modelImagePath = current.modelImagePath,
+                referenceSlots = current.referenceSlots,
                 duration = current.selectedDuration,
                 aspectRatio = current.selectedAspectRatio,
+                renderStyle = current.selectedRenderStyle,
+                personType = current.selectedPersonType,
                 preset = activePreset,
                 selectedSkills = activeSkills
             )
@@ -297,7 +380,136 @@ class KruzenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // --- Projects Workspace ---
+    // --- Custom Templates & JSON Export / Import ---
+    fun saveCurrentStudioAsTemplate(
+        name: String,
+        category: PresetCategory,
+        summary: String
+    ) {
+        val current = _studioState.value
+        val activeSkills = skills.value.filter { current.selectedSkillIds.contains(it.id) }
+        val activePreset = presets.value.firstOrNull { it.id == current.selectedPresetId }
+        val cleanName = name.trim().ifBlank { "Template Studio Saya" }
+        val cleanSlug = cleanName.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifBlank { "studio" }
+        val combinedInstructions = buildString {
+            appendLine("# $cleanName")
+            appendLine("- Render Style: ${current.selectedRenderStyle.title} (${current.selectedRenderStyle.promptDirective})")
+            appendLine("- Model / Person Type: ${current.selectedPersonType.title} (${current.selectedPersonType.promptDirective})")
+            if (activePreset != null) {
+                appendLine("- Studio Room (${activePreset.name}): ${activePreset.promptDirectives}")
+            }
+            if (activeSkills.isNotEmpty()) {
+                appendLine("- Presets: ${activeSkills.joinToString(", ") { it.slashCommand }}")
+                activeSkills.forEach { s ->
+                    appendLine("  * ${s.name}: ${s.summary}")
+                }
+            }
+            if (current.productNotes.isNotBlank()) {
+                appendLine("- Catatan Khas: ${current.productNotes}")
+            }
+        }
+
+        val motionGuide = activeSkills.mapNotNull { it.motionTextGuide.takeIf { g -> g.isNotBlank() } }
+            .joinToString(" | ")
+        val soundGuide = activeSkills.mapNotNull { it.soundDesignGuide.takeIf { g -> g.isNotBlank() } }
+            .joinToString(" | ")
+
+        viewModelScope.launch {
+            val entity = SkillEntity(
+                id = "custom_${UUID.randomUUID().toString().take(8)}",
+                name = cleanName,
+                category = category.folderKey,
+                slashCommand = "/custom-$cleanSlug",
+                summary = summary.trim().ifBlank {
+                    "Gaya ${current.selectedRenderStyle.title} • ${current.selectedPersonType.title}"
+                },
+                markdownContent = combinedInstructions,
+                isBuiltIn = false,
+                updatedAt = System.currentTimeMillis(),
+                iconKey = "auto_awesome",
+                isCustomTemplate = true,
+                renderStyleHint = current.selectedRenderStyle.key,
+                personTypeHint = current.selectedPersonType.key,
+                motionTextGuide = motionGuide,
+                soundDesignGuide = soundGuide
+            )
+            repository.saveCustomTemplate(entity)
+            emitSnackbar("Template kustom \"${entity.name}\" disimpan & siap diekspor ke JSON.")
+        }
+    }
+
+    fun saveCustomTemplate(
+        existingId: String?,
+        name: String,
+        slashCommand: String,
+        category: PresetCategory,
+        summary: String,
+        renderStyleHint: String,
+        personTypeHint: String,
+        promptInstructions: String,
+        motionTextGuide: String,
+        soundDesignGuide: String
+    ) {
+        val cleanName = name.trim().ifBlank { "Template Kustom" }
+        val cleanSlug = cleanName.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifBlank { "custom" }
+        val formattedSlash = slashCommand.trim().let {
+            when {
+                it.startsWith("/") -> it
+                it.isNotBlank() -> "/$it"
+                else -> "/custom-$cleanSlug"
+            }
+        }
+        val entity = SkillEntity(
+            id = existingId?.takeIf { it.isNotBlank() } ?: "custom_${UUID.randomUUID().toString().take(8)}",
+            name = cleanName,
+            category = category.folderKey,
+            slashCommand = formattedSlash,
+            summary = summary.trim().ifBlank { "Template kustom $cleanName" },
+            markdownContent = promptInstructions.trim().ifBlank { "# $cleanName\n- $summary" },
+            isBuiltIn = false,
+            updatedAt = System.currentTimeMillis(),
+            iconKey = "auto_awesome",
+            isCustomTemplate = true,
+            renderStyleHint = renderStyleHint,
+            personTypeHint = personTypeHint,
+            motionTextGuide = motionTextGuide.trim(),
+            soundDesignGuide = soundDesignGuide.trim()
+        )
+        viewModelScope.launch {
+            repository.saveCustomTemplate(entity)
+            emitSnackbar("Template \"${entity.name}\" berhasil disimpan.")
+        }
+    }
+
+    fun deleteCustomTemplate(skillId: String) {
+        viewModelScope.launch {
+            repository.deleteCustomTemplate(skillId)
+            _studioState.update { it.copy(selectedSkillIds = it.selectedSkillIds - skillId) }
+            emitSnackbar("Template kustom dihapus.")
+        }
+    }
+
+    fun exportTemplatesJson(uri: Uri, includeBuiltIn: Boolean) {
+        viewModelScope.launch {
+            _diagnostics.update { it.copy(isBackupBusy = true) }
+            repository.exportTemplatesJson(uri, includeBuiltIn)
+                .onSuccess { count -> emitSnackbar("$count template diekspor ke berkas .JSON.") }
+                .onFailure { err -> emitSnackbar(err.message ?: "Ekspor template JSON gagal.") }
+            _diagnostics.update { it.copy(isBackupBusy = false) }
+        }
+    }
+
+    fun importTemplatesJson(uri: Uri, mode: BackupImportMode) {
+        viewModelScope.launch {
+            _diagnostics.update { it.copy(isBackupBusy = true) }
+            repository.importTemplatesJson(uri, mode)
+                .onSuccess { count -> emitSnackbar("$count template berhasil diimpor (${mode.name}).") }
+                .onFailure { err -> emitSnackbar(err.message ?: "Impor template JSON gagal.") }
+            _diagnostics.update { it.copy(isBackupBusy = false) }
+        }
+    }
+
+    // --- Projects Workspace & Single-Project ZIP ---
     fun updateProjectsSearch(query: String) {
         _projectsQuery.update { it.copy(searchQuery = query, limit = 20) }
     }
@@ -322,15 +534,15 @@ class KruzenViewModel(application: Application) : AndroidViewModel(application) 
             .toSet()
 
         val parsedBundle = repository.parseBundle(project.generatedOutputJson)
+        val parsedSlots = repository.parseProjectSlots(project)
 
         _studioState.value = StudioUiState(
             editingProjectId = project.id,
             projectName = project.title,
             productNotes = project.notes,
-            productImagePath = project.productImagePath.takeIf { it.isNotBlank() },
-            productImageMeta = "Dimuat dari Proyek",
-            modelImagePath = project.modelImagePath?.takeIf { it.isNotBlank() },
-            modelImageMeta = if (!project.modelImagePath.isNullOrBlank()) "Dimuat dari Proyek" else "",
+            referenceSlots = parsedSlots,
+            selectedRenderStyle = RenderStyleOption.fromKey(project.renderStyleKey),
+            selectedPersonType = PersonTypeOption.fromKey(project.personTypeKey),
             selectedDuration = TargetDuration.fromName(project.durationKey),
             selectedAspectRatio = AspectRatioOption.fromRatio(project.aspectRatio),
             selectedPresetId = project.selectedPresetId.ifBlank { presets.value.firstOrNull()?.id.orEmpty() },
@@ -340,6 +552,73 @@ class KruzenViewModel(application: Application) : AndroidViewModel(application) 
         )
         _activeTab.value = MainTab.STUDIO
         emitSnackbar("Proyek \"${project.title}\" dimuat ke Studio.")
+    }
+
+    fun exportSingleProjectZip(project: ProjectEntity, uri: Uri) {
+        viewModelScope.launch {
+            _diagnostics.update { it.copy(isBackupBusy = true) }
+            repository.exportSingleProjectZip(uri, project)
+                .onSuccess { count ->
+                    emitSnackbar("ZIP proyek \"${project.title}\" diekspor ($count aset media).")
+                }
+                .onFailure { err ->
+                    emitSnackbar(err.message ?: "Gagal mengekspor ZIP proyek.")
+                }
+            _diagnostics.update { it.copy(isBackupBusy = false) }
+        }
+    }
+
+    fun exportActiveStudioProjectZip(uri: Uri) {
+        val state = _studioState.value
+        val editingId = state.editingProjectId
+        viewModelScope.launch {
+            val savedProject = if (!editingId.isNullOrBlank()) {
+                pagedProjects.value.firstOrNull { it.id == editingId }
+            } else null
+
+            val targetProject = savedProject ?: ProjectEntity(
+                id = UUID.randomUUID().toString(),
+                title = state.projectName.ifBlank { "Proyek Studio Kruzen" },
+                notes = state.productNotes,
+                productImagePath = state.referenceSlots.firstOrNull { it.role == SlotRole.PRIMARY_PRODUCT }?.thumbnailPath.orEmpty(),
+                modelImagePath = state.referenceSlots.firstOrNull { it.role == SlotRole.MODEL_PERSON }?.thumbnailPath?.takeIf { it.isNotBlank() },
+                durationKey = state.selectedDuration.name,
+                aspectRatio = state.selectedAspectRatio.ratio,
+                selectedPresetId = state.selectedPresetId,
+                selectedSkillSlugsCsv = skills.value.filter { state.selectedSkillIds.contains(it.id) }.joinToString(",") { it.slashCommand },
+                tagsCsv = "",
+                generatedOutputJson = "",
+                createdAt = System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis(),
+                renderStyleKey = state.selectedRenderStyle.key,
+                personTypeKey = state.selectedPersonType.key,
+                referenceSlotsJson = "[]"
+            )
+            _diagnostics.update { it.copy(isBackupBusy = true) }
+            repository.exportSingleProjectZip(uri, targetProject)
+                .onSuccess { count ->
+                    emitSnackbar("Proyek ZIP lengkap diekspor ($count aset media di assets/).")
+                }
+                .onFailure { err ->
+                    emitSnackbar(err.message ?: "Gagal ekspor proyek ZIP.")
+                }
+            _diagnostics.update { it.copy(isBackupBusy = false) }
+        }
+    }
+
+    fun importSingleProjectZip(uri: Uri) {
+        viewModelScope.launch {
+            _diagnostics.update { it.copy(isBackupBusy = true) }
+            repository.importSingleProjectZip(uri)
+                .onSuccess { res ->
+                    emitSnackbar("Proyek \"${res.project.title}\" (${res.assetCount} aset) berhasil diimpor!")
+                    openProjectInStudio(res.project)
+                }
+                .onFailure { err ->
+                    emitSnackbar(err.message ?: "Gagal mengimpor berkas ZIP proyek.")
+                }
+            _diagnostics.update { it.copy(isBackupBusy = false) }
+        }
     }
 
     fun duplicateProject(project: ProjectEntity) {
@@ -402,11 +681,11 @@ class KruzenViewModel(application: Application) : AndroidViewModel(application) 
             repository.resetPluginsToDefaults()
             _diagnostics.update {
                 it.copy(
-                    zipStatusMessage = "Pustaka dikembalikan ke preset & skill bawaan.",
+                    zipStatusMessage = "Pustaka dikembalikan ke 48 preset & template bawaan.",
                     zipStatusIsError = false
                 )
             }
-            emitSnackbar("Pustaka preset & skill dikembalikan ke bawaan.")
+            emitSnackbar("Pustaka dikembalikan ke 48 preset & template bawaan.")
         }
     }
 

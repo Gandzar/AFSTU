@@ -95,6 +95,38 @@ class ImageCompressor(private val context: Context) {
         )
     }
 
+    suspend fun compressBitmapToWebp(
+        bitmap: Bitmap,
+        maxWidth: Int = MAX_WIDTH_PX
+    ): CompressedImageResult = withContext(Dispatchers.IO) {
+        val scaled = scaleToMaxWidth(bitmap, maxWidth)
+        val outFile = File(imageDir, "img_${UUID.randomUUID()}.webp")
+        val compressedBytes = ByteArrayOutputStream().use { baos ->
+            val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Bitmap.CompressFormat.WEBP_LOSSY
+            } else {
+                @Suppress("DEPRECATION")
+                Bitmap.CompressFormat.WEBP
+            }
+            scaled.compress(format, QUALITY_PERCENT, baos)
+            baos.toByteArray()
+        }
+        val finalW = scaled.width
+        val finalH = scaled.height
+        if (scaled !== bitmap) scaled.recycle()
+
+        FileOutputStream(outFile).use { fos ->
+            fos.write(compressedBytes)
+        }
+
+        CompressedImageResult(
+            filePath = outFile.absolutePath,
+            width = finalW,
+            height = finalH,
+            sizeBytes = outFile.length()
+        )
+    }
+
     suspend fun duplicateImageFile(sourcePath: String?): String? = withContext(Dispatchers.IO) {
         if (sourcePath.isNullOrBlank()) return@withContext null
         val src = File(sourcePath)
